@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SizeContainer" inherits="Container" keywords="size" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A container that supports a maximum size for itself.
+	</brief_description>
+	<description>
+		[SizeContainer] allows setting a maximum size for itself. When the container's size exceeds the defined maximum size, it will not grow any larger, effectively capping its dimensions. This is useful for creating UI elements that should not exceed a certain size regardless of their content or parent container's size.
+		To control the [SizeContainer]'s maximum size, use the [code skip-lint]max_size[/code] property as shown below.
+		[codeblocks]
+		[gdscript]
+		# This code sample assumes the current script is extending SizeContainer.
+		var max_size_value = Vector2(400, 300)
+		set_max_size(max_size_value)
+		[/gdscript]
+		[csharp]
+		// This code sample assumes the current script is extending SizeContainer.
+		Vector2 maxSizeValue = new Vector2(400, 300);
+		SetMaxSize(maxSizeValue);
+		[/csharp]
+		[/codeblocks]
+	</description>
+	<tutorials>
+		<link title="Using Containers">$DOCS_URL/tutorials/ui/gui_containers.html</link>
+	</tutorials>
+	<members>
+		<member name="clip_contents" type="bool" setter="set_clip_contents" getter="is_clipping_contents" overrides="Control" default="true" />
+		<member name="maximum_size" type="Vector2" setter="set_maximum_size" getter="get_maximum_size" default="Vector2(0, 0)">
+			If greater than [code]0[/code] on either axis, the container will expand on that axis to fit its children, up to the specified maximum size.
+		</member>
+	</members>
+</class>

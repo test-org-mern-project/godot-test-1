@@ -1749,6 +1749,10 @@ Size2 Control::get_combined_minimum_size() const {
 	return data.minimum_size_cache;
 }
 
+Size2 Control::get_combined_maximum_size() const {
+	return get_combined_minimum_size();
+}
+
 void Control::_size_changed() {
 	Rect2 parent_rect = get_parent_anchorable_rect();
 

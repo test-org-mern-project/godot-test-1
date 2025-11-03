@@ -94,6 +94,8 @@ private:
 protected:
 	Size2 get_minimum_size() const override;
 
+	Size2 get_combined_maximum_size() const override;
+
 	void _gui_focus_changed(Control *p_control);
 	void _reposition_children();
 
