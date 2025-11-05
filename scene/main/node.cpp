@@ -3433,6 +3433,9 @@ void Node::queue_free() {
 	// There are users which instantiate multiple scene trees for their games.
 	// Use the node's own tree to handle its deletion when relevant.
 	if (data.tree) {
+#ifdef TOOLS_ENABLED
+		ERR_FAIL_COND_MSG(this == data.tree->get_edited_scene_root(), "Can't queue free scene root in editor.");
+#endif
 		data.tree->queue_delete(this);
 	} else {
 		SceneTree *tree = SceneTree::get_singleton();
