@@ -23,6 +23,22 @@
 		</signal>
 	</signals>
 	<theme_items>
+		<theme_item name="padding_bottom" data_type="constant" type="int" default="0">
+			Padding between the bottom of the [theme_item scroll] element and the [theme_item grabber]. Only used in [HScrollBar].
+			[b]Note:[/b] To apply vertical padding to [VScrollBar], modify the top/bottom content margins of [theme_item scroll] instead.
+		</theme_item>
+		<theme_item name="padding_left" data_type="constant" type="int" default="0">
+			Padding between the left of the [theme_item scroll] element and the [theme_item grabber]. Only used in [VScrollBar].
+			[b]Note:[/b] To apply horizontal padding to [HScrollBar], modify the top/bottom content margins of [theme_item scroll] instead.
+		</theme_item>
+		<theme_item name="padding_right" data_type="constant" type="int" default="0">
+			Padding between the right of the [theme_item scroll] element and the [theme_item grabber]. Only used in [VScrollBar].
+			[b]Note:[/b] To apply horizontal padding to [HScrollBar], modify the top/bottom content margins of [theme_item scroll] instead.
+		</theme_item>
+		<theme_item name="padding_top" data_type="constant" type="int" default="0">
+			Padding between the top of the [theme_item scroll] element and the [theme_item grabber]. Only used in [HScrollBar].
+			[b]Note:[/b] To apply vertical padding to [VScrollBar], modify the top/bottom content margins of [theme_item scroll] instead.
+		</theme_item>
 		<theme_item name="decrement" data_type="icon" type="Texture2D">
 			Icon used as a button to scroll the [ScrollBar] left/up. Supports custom step using the [member ScrollBar.custom_step] property.
 		</theme_item>
