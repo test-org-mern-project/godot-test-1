@@ -405,7 +405,7 @@ private:
 #pragma mark - Common State
 
 	// From RenderingDevice
-	static constexpr uint32_t MAX_PUSH_CONSTANT_SIZE = 128;
+	static constexpr uint32_t MAX_PUSH_CONSTANT_SIZE = 144;
 
 	uint8_t push_constant_data[MAX_PUSH_CONSTANT_SIZE];
 	uint32_t push_constant_data_len = 0;

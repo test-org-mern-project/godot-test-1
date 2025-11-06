@@ -3087,6 +3087,12 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 	if (p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT)) {
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_STORAGE_BIT);
 	}
+	if (p_creation_bits.has_flag(BUFFER_CREATION_DYNAMIC_PERSISTENT_BIT)) {
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT);
+
+		// Persistent buffers expect frequent CPU -> GPU writes, so GPU writes should avoid the same path.
+		buffer.usage.clear_flag(RDD::BUFFER_USAGE_TRANSFER_TO_BIT);
+	}
 	if (p_creation_bits.has_flag(BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
 	}
@@ -3094,7 +3100,7 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 	ERR_FAIL_COND_V(!buffer.driver_id, RID());
 
 	// Vertex buffers are assumed to be immutable unless they don't have initial data or they've been marked for storage explicitly.
-	if (p_data.is_empty() || p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT)) {
+	if (p_data.is_empty() || p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT) || p_creation_bits.has_flag(BUFFER_CREATION_DYNAMIC_PERSISTENT_BIT)) {
 		buffer.draw_tracker = RDG::resource_tracker_create();
 		buffer.draw_tracker->buffer_driver_id = buffer.driver_id;
 	}
@@ -4664,6 +4670,99 @@ void RenderingDevice::draw_list_bind_vertex_array(DrawListID p_list, RID p_verte
 	for (int i = 0; i < vertex_array->draw_trackers.size(); i++) {
 		draw_graph.add_draw_list_usage(vertex_array->draw_trackers[i], RDG::RESOURCE_USAGE_VERTEX_BUFFER_READ);
 	}
+}
+
+void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, VertexFormatID p_vertex_format, uint32_t p_vertex_count, const Vector<RID> &p_vertex_buffers, const Vector<uint64_t> &p_offsets) {
+	ERR_RENDER_THREAD_GUARD();
+
+	ERR_FAIL_COND(!draw_list.active);
+
+	ERR_FAIL_COND_MSG(!vertex_formats.has(p_vertex_format), "Supplied vertex format does not exist.");
+	const VertexDescriptionCache &vertex_description = vertex_formats[p_vertex_format];
+
+	ERR_FAIL_COND_MSG(vertex_description.vertex_formats.size() != p_vertex_buffers.size(),
+			"Number of vertex buffers (" + itos(p_vertex_buffers.size()) + ") does not match number of vertex attributes (" + itos(vertex_description.vertex_formats.size()) + ").");
+
+	Vector<uint64_t> offsets = p_offsets;
+	if (offsets.is_empty()) {
+		offsets.resize(vertex_description.vertex_formats.size());
+		for (int i = 0; i < offsets.size(); i++) {
+			offsets.write[i] = 0;
+		}
+	} else {
+		ERR_FAIL_COND_MSG(offsets.size() != vertex_description.vertex_formats.size(),
+				"Number of vertex buffer offsets (" + itos(offsets.size()) + ") does not match number of vertex attributes (" + itos(vertex_description.vertex_formats.size()) + ").");
+	}
+
+	Vector<RDD::BufferID> driver_buffers;
+	driver_buffers.resize(vertex_description.vertex_formats.size());
+
+	LocalVector<RDG::ResourceTracker *> draw_trackers;
+	draw_trackers.reserve(vertex_description.vertex_formats.size());
+
+	uint32_t max_instances_allowed = 0xFFFFFFFF;
+
+	for (int i = 0; i < vertex_description.vertex_formats.size(); i++) {
+		RID buffer_rid = p_vertex_buffers[i];
+//		ERR_FAIL_COND_MSG(!vertex_buffer_owner.owns(buffer_rid), "Vertex buffer at index " + itos(i) + " is invalid.");
+
+		Buffer *buffer = vertex_buffer_owner.get_or_null(buffer_rid);
+		ERR_FAIL_NULL(buffer);
+
+//		_check_transfer_worker_buffer(buffer);
+//
+//		uint64_t binding_offset = offsets[i];
+//		ERR_FAIL_COND_MSG(binding_offset > buffer->size, "Vertex buffer offset for attachment (" + itos(i) + ") exceeds buffer size.");
+//
+//		const VertexAttribute &attribute = vertex_description.vertex_formats[i];
+//		uint32_t element_size = get_format_vertex_size(attribute.format);
+//		ERR_FAIL_COND_MSG(element_size == 0, "Vertex attribute format for attachment (" + itos(i) + ") is invalid.");
+//
+//		uint64_t attribute_offset = binding_offset + attribute.offset;
+//		ERR_FAIL_COND_MSG(attribute_offset > buffer->size, "Vertex attribute offset for attachment (" + itos(i) + ") exceeds buffer size.");
+//		ERR_FAIL_COND_MSG(attribute_offset + element_size > buffer->size,
+//				"Attachment (" + itos(i) + ") will read past the end of the buffer.");
+//
+//		if (attribute.frequency == VERTEX_FREQUENCY_VERTEX) {
+//			ERR_FAIL_COND_MSG(p_vertex_count == 0, "Vertex count must be greater than 0 when binding vertex buffers.");
+//
+//			uint64_t required_size = attribute_offset + element_size;
+//			if (p_vertex_count > 1) {
+//				required_size += uint64_t(attribute.stride) * (uint64_t(p_vertex_count) - 1);
+//			}
+//
+//			ERR_FAIL_COND_MSG(required_size > buffer->size,
+//					"Attachment (" + itos(i) + ") will read past the end of the buffer.");
+//		} else {
+//			uint64_t available = buffer->size - attribute_offset;
+//			ERR_FAIL_COND_MSG(available < element_size,
+//					"Attachment (" + itos(i) + ") uses instancing, but it's just too small.");
+//
+//			uint32_t instances_allowed = attribute.stride == 0 ? 0 : uint32_t(buffer->size / attribute.stride);
+//			max_instances_allowed = MIN(instances_allowed, max_instances_allowed);
+//		}
+
+		driver_buffers.write[i] = buffer->driver_id;
+//
+//		if (buffer->draw_tracker != nullptr) {
+//			draw_trackers.push_back(buffer->draw_tracker);
+//		}
+	}
+
+	draw_list.state.vertex_array = RID();
+
+	draw_graph.add_draw_list_bind_vertex_buffers(driver_buffers, offsets);
+//
+//	for (uint32_t i = 0; i < draw_trackers.size(); i++) {
+//		draw_graph.add_draw_list_usage(draw_trackers[i], RDG::RESOURCE_USAGE_VERTEX_BUFFER_READ);
+//	}
+
+	draw_list.validation.vertex_array_size = p_vertex_count;
+
+#ifdef DEBUG_ENABLED
+	draw_list.validation.vertex_format = p_vertex_format;
+	draw_list.validation.vertex_max_instances_allowed = max_instances_allowed;
+#endif
 }
 
 void RenderingDevice::draw_list_bind_index_array(DrawListID p_list, RID p_index_array) {
@@ -7410,6 +7509,7 @@ void RenderingDevice::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("draw_list_bind_render_pipeline", "draw_list", "render_pipeline"), &RenderingDevice::draw_list_bind_render_pipeline);
 	ClassDB::bind_method(D_METHOD("draw_list_bind_uniform_set", "draw_list", "uniform_set", "set_index"), &RenderingDevice::draw_list_bind_uniform_set);
 	ClassDB::bind_method(D_METHOD("draw_list_bind_vertex_array", "draw_list", "vertex_array"), &RenderingDevice::draw_list_bind_vertex_array);
+	ClassDB::bind_method(D_METHOD("draw_list_bind_vertex_buffers_format", "draw_list", "vertex_format", "vertex_count", "vertex_buffers", "offsets"), &RenderingDevice::_draw_list_bind_vertex_buffers_format, DEFVAL(Vector<int64_t>()));
 	ClassDB::bind_method(D_METHOD("draw_list_bind_index_array", "draw_list", "index_array"), &RenderingDevice::draw_list_bind_index_array);
 	ClassDB::bind_method(D_METHOD("draw_list_set_push_constant", "draw_list", "buffer", "size_bytes"), &RenderingDevice::_draw_list_set_push_constant);
 
@@ -8211,6 +8311,18 @@ RID RenderingDevice::_vertex_array_create(uint32_t p_vertex_count, VertexFormatI
 	}
 
 	return vertex_array_create(p_vertex_count, p_vertex_format, buffers, offsets);
+}
+
+void RenderingDevice::_draw_list_bind_vertex_buffers_format(DrawListID p_list, VertexFormatID p_vertex_format, uint32_t p_vertex_count, const TypedArray<RID> &p_vertex_buffers, const Vector<int64_t> &p_offsets) {
+	Vector<RID> buffers = Variant(p_vertex_buffers);
+
+	Vector<uint64_t> offsets;
+	offsets.resize(p_offsets.size());
+	for (int i = 0; i < p_offsets.size(); i++) {
+		offsets.write[i] = p_offsets[i];
+	}
+
+	draw_list_bind_vertex_buffers_format(p_list, p_vertex_format, p_vertex_count, buffers, offsets);
 }
 
 Ref<RDShaderSPIRV> RenderingDevice::_shader_compile_spirv_from_source(const Ref<RDShaderSource> &p_source, bool p_allow_cache) {
