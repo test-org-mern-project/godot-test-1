@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/templates/a_hash_map.h"
+#include "scene/3d/skeleton_3d.h"
 #include "scene/animation/tween.h"
 #include "scene/main/node.h"
 #include "scene/resources/animation.h"
@@ -105,10 +106,10 @@ protected:
 	AHashMap<StringName, AnimationData> animation_set; // HashMap<Library name + Animation name, AnimationData>
 
 	TypedArray<StringName> _get_animation_library_list() const;
+	// TODO: This needs to be a TypedArray<StringName> see this PR for rationale https://github.com/godotengine/godot/pull/110767/
 	Vector<String> _get_animation_list() const {
-		LocalVector<StringName> animations;
-		get_animation_list(&animations);
 		Vector<String> ret;
+		LocalVector<StringName> animations = get_sorted_animation_list();
 		ret.resize(animations.size());
 		for (uint32_t i = 0; i < animations.size(); ++i) {
 			ret.write[i] = animations[i];
@@ -165,6 +166,9 @@ protected:
 	};
 
 	struct TrackCacheTransform : public TrackCache {
+		Animation::KeyCursor position_cursor = Animation::KeyCursor();
+		Animation::KeyCursor rotation_cursor = Animation::KeyCursor();
+		Animation::KeyCursor scale_cursor = Animation::KeyCursor();
 #ifndef _3D_DISABLED
 		ObjectID skeleton_id;
 #endif // _3D_DISABLED
@@ -179,8 +183,17 @@ protected:
 		Quaternion rot;
 		Vector3 scale;
 
+		_ALWAYS_INLINE_ void reset_cursors() {
+			position_cursor.reset();
+			rotation_cursor.reset();
+			scale_cursor.reset();
+		}
+
 		TrackCacheTransform(const TrackCacheTransform &p_other) :
 				TrackCache(p_other),
+				position_cursor(p_other.position_cursor),
+				rotation_cursor(p_other.rotation_cursor),
+				scale_cursor(p_other.scale_cursor),
 #ifndef _3D_DISABLED
 				skeleton_id(p_other.skeleton_id),
 #endif
@@ -413,7 +426,8 @@ public:
 	void remove_animation_library(const StringName &p_name);
 	void rename_animation_library(const StringName &p_name, const StringName &p_new_name);
 
-	void get_animation_list(LocalVector<StringName> *p_animations, const bool p_sorted = true) const;
+	LocalVector<StringName> get_sorted_animation_list() const;
+	void get_animation_list(LocalVector<StringName> *p_animations) const;
 	const Ref<Animation> &get_animation(const StringName &p_name) const;
 	const Ref<Animation> &get_animation_or_null(const StringName &p_name) const;
 	bool has_animation(const StringName &p_name) const;

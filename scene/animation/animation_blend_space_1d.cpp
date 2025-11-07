@@ -77,6 +77,14 @@ void AnimationNodeBlendSpace1D::_animation_node_removed(const ObjectID &p_oid, c
 	AnimationRootNode::_animation_node_removed(p_oid, p_node);
 }
 
+void AnimationNodeBlendSpace1D::validate_node(const AnimationTree *p_tree, const StringName &p_path) const {
+	AnimationRootNode::validate_node(p_tree, p_path);
+
+	if (get_blend_point_count() == 0) {
+		add_validation_error(p_tree, p_path, TTR("No blend points exist, so blending cannot take place."));
+	}
+}
+
 void AnimationNodeBlendSpace1D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_blend_point", "node", "pos", "at_index"), &AnimationNodeBlendSpace1D::add_blend_point, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("set_blend_point_position", "point", "pos"), &AnimationNodeBlendSpace1D::set_blend_point_position);
@@ -149,12 +157,10 @@ void AnimationNodeBlendSpace1D::add_blend_point(const Ref<AnimationRootNode> &p_
 	blend_points[p_at_index].node = p_node;
 	blend_points[p_at_index].position = p_position;
 
-	blend_points[p_at_index].node->connect("tree_changed", callable_mp(this, &AnimationNodeBlendSpace1D::_tree_changed), CONNECT_REFERENCE_COUNTED);
-	blend_points[p_at_index].node->connect("animation_node_renamed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_renamed), CONNECT_REFERENCE_COUNTED);
-	blend_points[p_at_index].node->connect("animation_node_removed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_removed), CONNECT_REFERENCE_COUNTED);
+	_add_node(blend_points[p_at_index].node);
 
 	blend_points_used++;
-	emit_signal(SNAME("tree_changed"));
+	_tree_changed();
 }
 
 void AnimationNodeBlendSpace1D::set_blend_point_position(int p_point, float p_position) {
@@ -168,17 +174,13 @@ void AnimationNodeBlendSpace1D::set_blend_point_node(int p_point, const Ref<Anim
 	ERR_FAIL_COND(p_node.is_null());
 
 	if (blend_points[p_point].node.is_valid()) {
-		blend_points[p_point].node->disconnect("tree_changed", callable_mp(this, &AnimationNodeBlendSpace1D::_tree_changed));
-		blend_points[p_point].node->disconnect("animation_node_renamed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_renamed));
-		blend_points[p_point].node->disconnect("animation_node_removed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_removed));
+		_remove_node(blend_points[p_point].node);
 	}
 
 	blend_points[p_point].node = p_node;
-	blend_points[p_point].node->connect("tree_changed", callable_mp(this, &AnimationNodeBlendSpace1D::_tree_changed), CONNECT_REFERENCE_COUNTED);
-	blend_points[p_point].node->connect("animation_node_renamed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_renamed), CONNECT_REFERENCE_COUNTED);
-	blend_points[p_point].node->connect("animation_node_removed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_removed), CONNECT_REFERENCE_COUNTED);
+	_add_node(blend_points[p_point].node);
 
-	emit_signal(SNAME("tree_changed"));
+	_tree_changed();
 }
 
 float AnimationNodeBlendSpace1D::get_blend_point_position(int p_point) const {
@@ -195,9 +197,7 @@ void AnimationNodeBlendSpace1D::remove_blend_point(int p_point) {
 	ERR_FAIL_INDEX(p_point, blend_points_used);
 
 	ERR_FAIL_COND(blend_points[p_point].node.is_null());
-	blend_points[p_point].node->disconnect("tree_changed", callable_mp(this, &AnimationNodeBlendSpace1D::_tree_changed));
-	blend_points[p_point].node->disconnect("animation_node_renamed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_renamed));
-	blend_points[p_point].node->disconnect("animation_node_removed", callable_mp(this, &AnimationNodeBlendSpace1D::_animation_node_removed));
+	_remove_node(blend_points[p_point].node);
 
 	for (int i = p_point; i < blend_points_used - 1; i++) {
 		blend_points[i] = blend_points[i + 1];
@@ -206,7 +206,7 @@ void AnimationNodeBlendSpace1D::remove_blend_point(int p_point) {
 	blend_points_used--;
 
 	emit_signal(SNAME("animation_node_removed"), get_instance_id(), itos(p_point));
-	emit_signal(SNAME("tree_changed"));
+	_tree_changed();
 }
 
 int AnimationNodeBlendSpace1D::get_blend_point_count() const {
@@ -288,11 +288,11 @@ AnimationNode::NodeTimeInfo AnimationNodeBlendSpace1D::_process(ProcessState &p_
 		// only one point available, just play that animation
 		pi.weight = 1.0;
 		AnimationNodeInstance &other_instance = p_instance.get_child_instance_by_path(blend_points[0].name);
-		return blend_node(p_process_state, p_instance, &other_instance, blend_points[0].name, pi, FILTER_IGNORE, true, p_test_only);
+		return blend_node(p_process_state, p_instance, &other_instance, pi, FILTER_IGNORE, true, p_test_only);
 	}
 
 	double blend_pos = p_instance.get_parameter(blend_position);
-	int cur_closest = p_instance.get_parameter(closest);
+	int cur_closest = p_instance.get_parameter_closest();
 	NodeTimeInfo mind;
 
 	if (blend_mode == BLEND_MODE_INTERPOLATED) {
@@ -352,7 +352,7 @@ AnimationNode::NodeTimeInfo AnimationNodeBlendSpace1D::_process(ProcessState &p_
 			if (i == point_lower || i == point_higher) {
 				pi.weight = weights[i];
 				AnimationNodeInstance &other_instance = p_instance.get_child_instance_by_path(blend_points[i].name);
-				NodeTimeInfo t = blend_node(p_process_state, p_instance, &other_instance, blend_points[i].name, pi, FILTER_IGNORE, true, p_test_only);
+				NodeTimeInfo t = blend_node(p_process_state, p_instance, &other_instance, pi, FILTER_IGNORE, true, p_test_only);
 				if (first || pi.weight > max_weight) {
 					max_weight = pi.weight;
 					mind = t;
@@ -361,7 +361,7 @@ AnimationNode::NodeTimeInfo AnimationNodeBlendSpace1D::_process(ProcessState &p_
 			} else if (sync) {
 				pi.weight = 0;
 				AnimationNodeInstance &other_instance = p_instance.get_child_instance_by_path(blend_points[i].name);
-				blend_node(p_process_state, p_instance, &other_instance, blend_points[i].name, pi, FILTER_IGNORE, true, p_test_only);
+				blend_node(p_process_state, p_instance, &other_instance, pi, FILTER_IGNORE, true, p_test_only);
 			}
 		}
 	} else {
@@ -393,16 +393,16 @@ AnimationNode::NodeTimeInfo AnimationNodeBlendSpace1D::_process(ProcessState &p_
 				// See how much animation remains.
 				pi.seeked = false;
 				pi.weight = 0;
-				from = blend_node(p_process_state, p_instance, instance_current_closest, blend_points[cur_closest].name, pi, FILTER_IGNORE, true, true);
+				from = blend_node(p_process_state, p_instance, instance_current_closest, pi, FILTER_IGNORE, true, true);
 				pi.time = from.position;
 			}
 			pi.seeked = true;
 			pi.weight = 1.0;
-			mind = blend_node(p_process_state, p_instance, instance_new_closest, blend_points[new_closest].name, pi, FILTER_IGNORE, true, p_test_only);
+			mind = blend_node(p_process_state, p_instance, instance_new_closest, pi, FILTER_IGNORE, true, p_test_only);
 			cur_closest = new_closest;
 		} else {
 			pi.weight = 1.0;
-			mind = blend_node(p_process_state, p_instance, instance_current_closest, blend_points[cur_closest].name, pi, FILTER_IGNORE, true, p_test_only);
+			mind = blend_node(p_process_state, p_instance, instance_current_closest, pi, FILTER_IGNORE, true, p_test_only);
 		}
 
 		if (sync) {
@@ -411,13 +411,13 @@ AnimationNode::NodeTimeInfo AnimationNodeBlendSpace1D::_process(ProcessState &p_
 			for (int i = 0; i < blend_points_used; i++) {
 				if (i != cur_closest) {
 					AnimationNodeInstance &other_instance = p_instance.get_child_instance_by_path(blend_points[i].name);
-					blend_node(p_process_state, p_instance, &other_instance, blend_points[i].name, pi, FILTER_IGNORE, true, p_test_only);
+					blend_node(p_process_state, p_instance, &other_instance, pi, FILTER_IGNORE, true, p_test_only);
 				}
 			}
 		}
 	}
 
-	p_instance.set_parameter(closest, cur_closest, p_process_state.is_testing);
+	p_instance.set_parameter_closest(cur_closest, p_process_state.is_testing);
 	return mind;
 }
 

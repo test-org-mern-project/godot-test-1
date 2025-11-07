@@ -140,7 +140,7 @@ void AnimationNodeBlendTreeEditor::update_graph_immediately() {
 	visible_properties.clear();
 
 	// Store selected nodes before clearing the graph.
-	List<StringName> selected_nodes;
+	LocalVector<StringName> selected_nodes;
 	for (int i = 0; i < graph->get_child_count(); i++) {
 		GraphNode *gn = Object::cast_to<GraphNode>(graph->get_child(i));
 		if (gn && gn->is_selected()) {
@@ -176,6 +176,7 @@ void AnimationNodeBlendTreeEditor::update_graph_immediately() {
 
 		node->set_title(agnode->get_caption());
 		node->set_name(E);
+		node->set_meta(animation_node_name_meta, E);
 
 		int base = 0;
 		if (E != SceneStringName(output)) {
@@ -284,10 +285,7 @@ void AnimationNodeBlendTreeEditor::update_graph_immediately() {
 
 			ProgressBar *pb = memnew(ProgressBar);
 
-			LocalVector<StringName> anims;
-			tree->get_animation_list(&anims);
-
-			for (const StringName &F : anims) {
+			for (const StringName &F : tree->get_sorted_animation_list()) {
 				mb->get_popup()->add_item(F);
 				options.push_back(F);
 			}
@@ -310,7 +308,7 @@ void AnimationNodeBlendTreeEditor::update_graph_immediately() {
 		node->add_theme_constant_override(SNAME("separation"), 4 * EDSCALE);
 	}
 
-	List<AnimationNodeBlendTree::NodeConnection> node_connections;
+	LocalVector<AnimationNodeBlendTree::NodeConnection> node_connections;
 	blend_tree->get_node_connections(&node_connections);
 
 	for (const AnimationNodeBlendTree::NodeConnection &E : node_connections) {
@@ -338,6 +336,46 @@ void AnimationNodeBlendTreeEditor::update_graph_immediately() {
 	}
 
 	graph_update_queued = false;
+}
+
+void AnimationNodeBlendTreeEditor::pan_to_node(const StringName &p_node_name, int p_input_index) {
+	GraphNode *target_node = nullptr;
+	for (int i = 0; i < graph->get_child_count(); i++) {
+		if (GraphNode *gn = Object::cast_to<GraphNode>(graph->get_child(i)); gn && gn->has_meta(animation_node_name_meta)) {
+			if (StringName(gn->get_meta(animation_node_name_meta)) == p_node_name) {
+				target_node = gn;
+				break;
+			}
+		}
+	}
+	ERR_FAIL_NULL(target_node);
+
+	Vector2 position = target_node->get_position_offset();
+	if (p_input_index != -1) {
+		const Vector2 slot_pos = target_node->get_input_port_position(p_input_index);
+		position += slot_pos;
+	} else {
+		position += target_node->get_size() * 0.5f; // Center of the node.
+	}
+	const Vector2 target = position * graph->get_zoom() - graph->get_size() * 0.5f;
+
+	if (pan_to_tween.is_valid()) {
+		pan_to_tween->kill();
+	}
+	pan_to_tween = graph->create_tween();
+
+	bool is_close_enough = graph->get_scroll_offset().distance_to(target) < 10.0f;
+	if (!is_close_enough) {
+		pan_to_tween
+				->set_trans(Tween::TRANS_CUBIC)
+				->set_ease(Tween::EASE_OUT)
+				->tween_method(callable_mp(graph, &GraphEdit::set_scroll_offset), graph->get_scroll_offset(), target, 0.25);
+	}
+
+	pan_to_tween->tween_property(target_node, NodePath("modulate"), Color(1, 1, 1, 1) * 10, 0.05);
+	pan_to_tween->set_trans(Tween::TRANS_LINEAR)
+			->set_ease(Tween::EASE_OUT)
+			->tween_property(target_node, NodePath("modulate"), Color(1, 1, 1, 1), 0.3);
 }
 
 void AnimationNodeBlendTreeEditor::_file_opened(const String &p_file) {
@@ -561,7 +599,7 @@ void AnimationNodeBlendTreeEditor::_delete_node_request(const String &p_which) {
 	undo_redo->add_do_method(blend_tree.ptr(), "remove_node", p_which);
 	undo_redo->add_undo_method(blend_tree.ptr(), "add_node", p_which, blend_tree->get_node(p_which), blend_tree.ptr()->get_node_position(p_which));
 
-	List<AnimationNodeBlendTree::NodeConnection> conns;
+	LocalVector<AnimationNodeBlendTree::NodeConnection> conns;
 	blend_tree->get_node_connections(&conns);
 
 	for (const AnimationNodeBlendTree::NodeConnection &E : conns) {
@@ -812,10 +850,7 @@ bool AnimationNodeBlendTreeEditor::_update_filters(const Ref<AnimationNode> &ano
 	HashSet<NodePath> paths;
 	HashMap<NodePath, RBSet<String>> types;
 	{
-		LocalVector<StringName> animation_list;
-		tree->get_animation_list(&animation_list);
-
-		for (const StringName &E : animation_list) {
+		for (const StringName &E : tree->get_sorted_animation_list()) {
 			Ref<Animation> anim = tree->get_animation(E);
 			for (int i = 0; i < anim->get_track_count(); i++) {
 				NodePath track_path = anim->track_get_path(i);
@@ -1004,7 +1039,7 @@ void AnimationNodeBlendTreeEditor::_notification(int p_what) {
 
 		case NOTIFICATION_THEME_CHANGED: {
 			error_panel->add_theme_style_override(SceneStringName(panel), get_theme_stylebox(SceneStringName(panel), SNAME("Tree")));
-			error_label->add_theme_color_override(SceneStringName(font_color), get_theme_color(SNAME("error_color"), EditorStringName(Editor)));
+			error_label->add_theme_color_override("default_color", get_theme_color(SNAME("error_color"), EditorStringName(Editor)));
 
 			if (is_visible_in_tree()) {
 				update_graph();
@@ -1021,20 +1056,9 @@ void AnimationNodeBlendTreeEditor::_notification(int p_what) {
 				return;
 			}
 
-			String error;
+			update_error_message(tree, error_panel, error_label);
 
-			error = tree->get_editor_error_message();
-
-			if (error != error_label->get_text()) {
-				error_label->set_text(error);
-				if (!error.is_empty()) {
-					error_panel->show();
-				} else {
-					error_panel->hide();
-				}
-			}
-
-			List<AnimationNodeBlendTree::NodeConnection> conns;
+			LocalVector<AnimationNodeBlendTree::NodeConnection> conns;
 			blend_tree->get_node_connections(&conns);
 			for (const AnimationNodeBlendTree::NodeConnection &E : conns) {
 				float activity = 0;
@@ -1108,7 +1132,7 @@ void AnimationNodeBlendTreeEditor::_node_changed(const StringName &p_node_name) 
 	update_graph();
 }
 
-void AnimationNodeBlendTreeEditor::_node_renamed(const String &p_text, Ref<AnimationNode> p_node, const StringName p_name) {
+void AnimationNodeBlendTreeEditor::_node_renamed(const String &p_text, Ref<AnimationNode> p_node, const StringName &p_name) {
 	if (blend_tree.is_null()) {
 		return;
 	}
@@ -1125,6 +1149,7 @@ void AnimationNodeBlendTreeEditor::_node_renamed(const String &p_text, Ref<Anima
 
 	const String &new_name = p_text;
 
+	ERR_FAIL_COND_MSG(String(p_name).validate_node_name() != p_name, TTR("Invalid AnimationNode name, ignoring rename."));
 	ERR_FAIL_COND(new_name.is_empty() || new_name.contains_char('.') || new_name.contains_char('/'));
 
 	if (new_name == prev_name) {
@@ -1151,6 +1176,7 @@ void AnimationNodeBlendTreeEditor::_node_renamed(const String &p_text, Ref<Anima
 	undo_redo->commit_action();
 	updating = false;
 	gn->set_name(new_name);
+	gn->set_meta(animation_node_name_meta, new_name);
 	gn->set_size(gn->get_minimum_size());
 
 	//change editors accordingly
@@ -1165,7 +1191,7 @@ void AnimationNodeBlendTreeEditor::_node_renamed(const String &p_text, Ref<Anima
 	//recreate connections
 	graph->clear_connections();
 
-	List<AnimationNodeBlendTree::NodeConnection> node_connections;
+	LocalVector<AnimationNodeBlendTree::NodeConnection> node_connections;
 	blend_tree->get_node_connections(&node_connections);
 
 	for (const AnimationNodeBlendTree::NodeConnection &E : node_connections) {
@@ -1189,7 +1215,7 @@ void AnimationNodeBlendTreeEditor::_node_renamed(const String &p_text, Ref<Anima
 	current_node_rename_text = String();
 }
 
-void AnimationNodeBlendTreeEditor::_node_renamed_focus_out(Ref<AnimationNode> p_node, const StringName p_name) {
+void AnimationNodeBlendTreeEditor::_node_renamed_focus_out(Ref<AnimationNode> p_node, const StringName &p_name) {
 	if (current_node_rename_text.is_empty()) {
 		return; // The text_submitted signal triggered the graph update and freed the LineEdit.
 	}
@@ -1283,10 +1309,8 @@ AnimationNodeBlendTreeEditor::AnimationNodeBlendTreeEditor() {
 
 	error_panel = memnew(PanelContainer);
 	add_child(error_panel);
-	error_label = memnew(Label);
-	error_label->set_focus_mode(FOCUS_ACCESSIBILITY);
+	error_label = create_error_label_node();
 	error_panel->add_child(error_label);
-	error_label->set_text("eh");
 
 	filter_dialog = memnew(AcceptDialog);
 	add_child(filter_dialog);

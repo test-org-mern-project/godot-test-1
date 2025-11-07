@@ -87,23 +87,6 @@ Variant AnimationNode::get_parameter_ex(const StringName &p_name) const {
 	return current_instance->get_parameter(p_name);
 }
 
-void AnimationNode::set_node_time_info(AnimationNodeInstance &instance, ProcessState &p_process_state, const NodeTimeInfo &p_node_time_info) {
-	if (p_process_state.is_testing) {
-		return;
-	}
-	instance.set_parameter(current_length, p_node_time_info.length, p_process_state.is_testing);
-	instance.set_parameter(current_position, p_node_time_info.position, p_process_state.is_testing);
-	instance.set_parameter(current_delta, p_node_time_info.delta, p_process_state.is_testing);
-}
-
-AnimationNode::NodeTimeInfo AnimationNode::get_node_time_info(AnimationNodeInstance &instance, ProcessState &p_process_state) const {
-	NodeTimeInfo nti;
-	nti.length = instance.get_parameter(current_length);
-	nti.position = instance.get_parameter(current_position);
-	nti.delta = instance.get_parameter(current_delta);
-	return nti;
-}
-
 void AnimationNode::get_child_nodes(LocalVector<ChildNode> *r_child_nodes) {
 	Dictionary cn;
 	if (GDVIRTUAL_CALL(_get_child_nodes, cn)) {
@@ -134,54 +117,46 @@ AnimationNode::NodeTimeInfo AnimationNode::_pre_process(ProcessState &p_process_
 	return nti;
 }
 
-void AnimationNode::make_invalid(ProcessState &p_process_state, const String &p_reason) {
+void AnimationNode::add_validation_error(const AnimationTree *p_tree, const StringName &p_path, const String &p_error, int p_input_index) const {
+	p_tree->_add_validation_error(p_path, p_error, p_input_index);
+}
+
+void AnimationNode::make_invalid(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const String &p_reason) {
 	p_process_state.valid = false;
-	if (!p_process_state.invalid_reasons.is_empty()) {
-		p_process_state.invalid_reasons += "\n";
-	}
-	p_process_state.invalid_reasons += String::utf8("•  ") + p_reason;
+
+	InvalidInstance &invalid_instance = p_process_state.invalid_instances[p_instance.path];
+	invalid_instance.errors.push_back(p_reason);
 }
 
 AnimationNode::NodeTimeInfo AnimationNode::blend_input(ProcessState &p_process_state, AnimationNodeInstance &p_instance, int p_input, const AnimationMixer::PlaybackInfo &p_playback_info, FilterAction p_filter, bool p_sync, bool p_test_only) {
 	ERR_FAIL_INDEX_V(p_input, (int64_t)inputs.size(), NodeTimeInfo());
 
-	AnimationNodeInstance *blend_tree_instance = p_instance.parent;
-	ERR_FAIL_NULL_V(blend_tree_instance, NodeTimeInfo());
-
-	AnimationNodeBlendTree *blend_tree = Object::cast_to<AnimationNodeBlendTree>(blend_tree_instance->node.ptr());
-	ERR_FAIL_NULL_V(blend_tree, NodeTimeInfo());
-
-	// Update connections.
-	const StringName &current_name = blend_tree->get_node_name(*this);
-	p_instance.connections = blend_tree->get_node_connection_array(current_name);
-
-	// Get node which is connected input port.
-	const StringName &node_name = p_instance.connections[p_input];
-	AnimationNodeInstance *node_instance = blend_tree_instance->get_child_instance_by_path_or_null(node_name);
-
-	if (!node_instance) {
-		make_invalid(p_process_state, vformat(RTR("Nothing connected to input '%s' of node '%s'."), get_input_name(p_input), current_name));
-		return NodeTimeInfo();
+	AnimationNodeInstance *node_instance = nullptr;
+	if (likely(p_instance.connection_instances.size() > 0)) {
+		node_instance = p_instance.connection_instances[p_input];
 	}
+	// Should not ever happen due to validation earlier.
+	ERR_FAIL_NULL_V(node_instance, NodeTimeInfo());
 
 	real_t activity = 0.0;
-	LocalVector<AnimationTree::Activity> *activity_ptr = p_process_state.tree->input_activity_map.getptr(p_instance.base_path);
-	NodeTimeInfo nti = _blend_node(p_process_state, p_instance, *node_instance, node_name, nullptr, p_playback_info, p_filter, p_sync, p_test_only, &activity);
 
-	if (activity_ptr && p_input < (int64_t)activity_ptr->size()) {
-		(*activity_ptr)[p_input].last_pass = p_process_state.last_pass;
-		(*activity_ptr)[p_input].activity = activity;
-	}
+	NodeTimeInfo nti = _blend_node(p_process_state, p_instance, *node_instance, p_playback_info, p_filter, p_sync, p_test_only, &activity);
+
+#ifdef ENABLE_ACTIVITY_TRACKING
+	LocalVector<AnimationNodeInstance::Activity> &input_activity = p_instance.input_activity;
+	input_activity[p_input].last_pass = p_process_state.last_pass;
+	input_activity[p_input].activity = activity;
+#endif
+
 	return nti;
 }
 
-AnimationNode::NodeTimeInfo AnimationNode::blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance *p_other, const StringName &p_subpath, const AnimationMixer::PlaybackInfo &p_playback_info, FilterAction p_filter, bool p_sync, bool p_test_only) {
+AnimationNode::NodeTimeInfo AnimationNode::blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance *p_other, const AnimationMixer::PlaybackInfo &p_playback_info, FilterAction p_filter, bool p_sync, bool p_test_only) {
 	ERR_FAIL_NULL_V(p_other, NodeTimeInfo());
-	p_instance.connections.clear();
-	return _blend_node(p_process_state, p_instance, *p_other, p_subpath, this, p_playback_info, p_filter, p_sync, p_test_only, nullptr);
+	return _blend_node(p_process_state, p_instance, *p_other, p_playback_info, p_filter, p_sync, p_test_only, nullptr);
 }
 
-AnimationNode::NodeTimeInfo AnimationNode::_blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance &p_other, const StringName &p_subpath, AnimationNode *p_new_parent, AnimationMixer::PlaybackInfo p_playback_info, FilterAction p_filter, bool p_sync, bool p_test_only, real_t *r_activity) {
+AnimationNode::NodeTimeInfo AnimationNode::_blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance &p_other, AnimationMixer::PlaybackInfo p_playback_info, FilterAction p_filter, bool p_sync, bool p_test_only, real_t *r_activity) {
 	int blend_count = p_instance.track_weights.size();
 
 	if ((int64_t)p_other.track_weights.size() != blend_count) {
@@ -263,39 +238,19 @@ AnimationNode::NodeTimeInfo AnimationNode::_blend_node(ProcessState &p_process_s
 
 	if (r_activity) {
 		*r_activity = 0;
+#ifdef ENABLE_ACTIVITY_TRACKING
 		for (int i = 0; i < blend_count; i++) {
 			*r_activity = MAX(*r_activity, Math::abs(blendw[i]));
 		}
-	}
-
-	StringName *new_path;
-	AnimationNode *new_parent;
-	AHashMap<StringName, StringName> *childmap = nullptr;
-	if (p_new_parent) {
-		new_parent = p_new_parent;
-		childmap = &p_instance.child_base_cache;
-	} else {
-		ERR_FAIL_NULL_V(p_instance.parent, NodeTimeInfo());
-		childmap = &p_instance.parent->child_base_cache;
-		new_parent = p_instance.parent_node;
-	}
-
-	ERR_FAIL_NULL_V(childmap, NodeTimeInfo());
-	if (StringName *found = childmap->getptr(p_subpath)) {
-		new_path = found;
-	} else {
-		ERR_FAIL_V(NodeTimeInfo());
+#endif
 	}
 
 	// This process, which depends on p_sync is needed to process sync correctly in the case of
 	// that a synced AnimationNodeSync exists under the un-synced AnimationNodeSync.
-	p_other.base_path = *new_path;
-	p_other.parent_node = new_parent;
-
 	if (!p_playback_info.seeked && !p_sync && !any_valid) {
 		p_playback_info.delta = 0.0;
 	}
-	return p_other.node->_pre_process(p_process_state, p_other, p_playback_info, p_test_only);
+	return p_other.resource->_pre_process(p_process_state, p_other, p_playback_info, p_test_only);
 }
 
 String AnimationNode::get_caption() const {
@@ -352,19 +307,25 @@ int AnimationNode::find_input(const String &p_name) const {
 AnimationNode::NodeTimeInfo AnimationNode::process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
 	p_process_state.is_testing = p_test_only;
 
+	double &length = *VariantInternal::get_float(p_instance.parameter_ptrs_by_slot[AnimationNodeInstance::SLOT_CURRENT_LENGTH]);
+	double &position = *VariantInternal::get_float(p_instance.parameter_ptrs_by_slot[AnimationNodeInstance::SLOT_CURRENT_POSITION]);
+	double &delta = *VariantInternal::get_float(p_instance.parameter_ptrs_by_slot[AnimationNodeInstance::SLOT_CURRENT_DELTA]);
+
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	if (p_playback_info.seeked) {
 		if (p_playback_info.is_external_seeking) {
-			pi.delta = get_node_time_info(p_instance, p_process_state).position - p_playback_info.time;
+			pi.delta = position - p_playback_info.time;
 		}
 	} else {
-		pi.time = get_node_time_info(p_instance, p_process_state).position + p_playback_info.delta;
+		pi.time = position + get_process_delta(p_instance, p_playback_info);
 	}
 
 	NodeTimeInfo nti = _process(p_process_state, p_instance, pi, p_test_only);
 
 	if (!p_test_only) {
-		set_node_time_info(p_instance, p_process_state, nti);
+		length = nti.length;
+		position = nti.position;
+		delta = nti.delta;
 	}
 
 	return nti;
@@ -504,17 +465,16 @@ double AnimationNode::blend_node_ex(const StringName &p_sub_path, const Ref<Anim
 	ERR_FAIL_NULL_V(tls_process_state, 0.0);
 	ERR_FAIL_NULL_V(current_instance, 0.0);
 
+	AnimationNodeInstance *other_instance = current_instance->get_child_instance_by_path_or_null(p_sub_path);
+	ERR_FAIL_NULL_V_MSG(other_instance, 0.0, vformat("The sub-path '%s' does not exist under the current node instance.", String(p_sub_path)));
+
 	AnimationMixer::PlaybackInfo info;
 	info.time = p_time;
 	info.seeked = p_seek;
 	info.is_external_seeking = p_is_external_seeking;
 	info.weight = p_blend;
 
-	// There can be multiple AnimationNodeInstances sharing the same AnimationNode.
-	// This sucks because we may not find the correct AnimationNodeInstance here.
-	// The method needs to be changed, so that it either passes in the name/subpath, or the index.
-	AnimationNodeInstance *other_instance = tls_process_state->tree->get_first_node_instance_or_null(p_node->get_instance_id(), get_instance_id());
-	NodeTimeInfo nti = blend_node(*tls_process_state, *current_instance, other_instance, p_sub_path, info, p_filter, p_sync, p_test_only);
+	NodeTimeInfo nti = blend_node(*tls_process_state, *current_instance, other_instance, info, p_filter, p_sync, p_test_only);
 	return nti.length - nti.position;
 }
 
@@ -600,7 +560,10 @@ void AnimationNode::_bind_methods() {
 	GDVIRTUAL_BIND(_get_caption);
 	GDVIRTUAL_BIND(_has_filter);
 
+	// For "tree_changed", wouldn't it be nice, if we could pass in the source?
+	// That way we would be able to partially rebuild instances.
 	ADD_SIGNAL(MethodInfo("tree_changed"));
+	ADD_SIGNAL(MethodInfo("node_updated", PropertyInfo(Variant::INT, "object_id")));
 	ADD_SIGNAL(MethodInfo("animation_node_renamed", PropertyInfo(Variant::INT, "object_id"), PropertyInfo(Variant::STRING, "old_name"), PropertyInfo(Variant::STRING, "new_name")));
 	ADD_SIGNAL(MethodInfo("animation_node_removed", PropertyInfo(Variant::INT, "object_id"), PropertyInfo(Variant::STRING, "name")));
 
@@ -615,8 +578,26 @@ AnimationNode::AnimationNode() {
 
 ////////////////////
 
+void AnimationRootNode::_add_node(const Ref<AnimationNode> &p_node) {
+	p_node->connect(SNAME("tree_changed"), callable_mp(this, &AnimationRootNode::_tree_changed), CONNECT_REFERENCE_COUNTED);
+	p_node->connect(SNAME("node_updated"), callable_mp(this, &AnimationRootNode::_node_updated), CONNECT_REFERENCE_COUNTED);
+	p_node->connect(SNAME("animation_node_renamed"), callable_mp(this, &AnimationRootNode::_animation_node_renamed), CONNECT_REFERENCE_COUNTED);
+	p_node->connect(SNAME("animation_node_removed"), callable_mp(this, &AnimationRootNode::_animation_node_removed), CONNECT_REFERENCE_COUNTED);
+}
+
+void AnimationRootNode::_remove_node(const Ref<AnimationNode> &p_node) {
+	p_node->disconnect(SNAME("tree_changed"), callable_mp(this, &AnimationRootNode::_tree_changed));
+	p_node->disconnect(SNAME("node_updated"), callable_mp(this, &AnimationRootNode::_node_updated));
+	p_node->disconnect(SNAME("animation_node_renamed"), callable_mp(this, &AnimationRootNode::_animation_node_renamed));
+	p_node->disconnect(SNAME("animation_node_removed"), callable_mp(this, &AnimationRootNode::_animation_node_removed));
+}
+
 void AnimationRootNode::_tree_changed() {
 	emit_signal(SNAME("tree_changed"));
+}
+
+void AnimationRootNode::_node_updated(const ObjectID &p_oid) {
+	emit_signal(SNAME("node_updated"), p_oid);
 }
 
 void AnimationRootNode::_animation_node_renamed(const ObjectID &p_oid, const String &p_old_name, const String &p_new_name) {
@@ -632,6 +613,7 @@ void AnimationRootNode::_animation_node_removed(const ObjectID &p_oid, const Str
 void AnimationTree::set_root_animation_node(const Ref<AnimationRootNode> &p_animation_node) {
 	if (root_animation_node.is_valid()) {
 		root_animation_node->disconnect(SNAME("tree_changed"), callable_mp(this, &AnimationTree::_tree_changed));
+		root_animation_node->disconnect(SNAME("node_updated"), callable_mp(this, &AnimationTree::_node_updated));
 		root_animation_node->disconnect(SNAME("animation_node_renamed"), callable_mp(this, &AnimationTree::_animation_node_renamed));
 		root_animation_node->disconnect(SNAME("animation_node_removed"), callable_mp(this, &AnimationTree::_animation_node_removed));
 	}
@@ -640,6 +622,7 @@ void AnimationTree::set_root_animation_node(const Ref<AnimationRootNode> &p_anim
 
 	if (root_animation_node.is_valid()) {
 		root_animation_node->connect(SNAME("tree_changed"), callable_mp(this, &AnimationTree::_tree_changed));
+		root_animation_node->connect(SNAME("node_updated"), callable_mp(this, &AnimationTree::_node_updated));
 		root_animation_node->connect(SNAME("animation_node_renamed"), callable_mp(this, &AnimationTree::_animation_node_renamed));
 		root_animation_node->connect(SNAME("animation_node_removed"), callable_mp(this, &AnimationTree::_animation_node_removed));
 	}
@@ -656,9 +639,20 @@ Ref<AnimationRootNode> AnimationTree::get_root_animation_node() const {
 bool AnimationTree::_blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) {
 	_update_properties(); // If properties need updating, update them.
 
-	if (root_animation_node.is_null()) {
+	bool was_validation_dirty = validation_dirty;
+	if (validation_dirty) {
+		process_state.invalid_instances.clear();
+		validation_successful = true;
+		_validate_animation_graph(Animation::PARAMETERS_BASE_PATH, root_animation_node);
+		validation_dirty = false;
+	}
+	if (!validation_successful) {
 		return false;
 	}
+	if (was_validation_dirty) {
+		_update_connections();
+	}
+
 	AnimationNodeInstance &instance = get_node_instance_by_path(SNAME(Animation::PARAMETERS_BASE_PATH.ascii().get_data()));
 
 	{ // Setup.
@@ -671,7 +665,7 @@ bool AnimationTree::_blend_pre_process(double p_delta, int p_track_count, const 
 		process_state = AnimationNode::ProcessState();
 		process_state.tree = this;
 		process_state.valid = true;
-		process_state.invalid_reasons = "";
+		process_state.invalid_instances.clear();
 		process_state.last_pass = process_pass;
 		process_state.track_map = &p_track_map;
 		process_state.track_map_updated = track_map_version != last_track_map_version;
@@ -685,8 +679,7 @@ bool AnimationTree::_blend_pre_process(double p_delta, int p_track_count, const 
 		for (int i = 0; i < p_track_count; i++) {
 			src_blendsw[i] = 1.0; // By default all go to 1 for the root input.
 		}
-		instance.base_path = SNAME(Animation::PARAMETERS_BASE_PATH.ascii().get_data());
-		instance.parent_node = nullptr;
+		instance.path = SNAME(Animation::PARAMETERS_BASE_PATH.ascii().get_data());
 	}
 
 	// Process.
@@ -731,8 +724,8 @@ bool AnimationTree::is_state_invalid() const {
 	return !process_state.valid;
 }
 
-String AnimationTree::get_invalid_state_reason() const {
-	return process_state.invalid_reasons;
+const AHashMap<StringName, AnimationNode::InvalidInstance> &AnimationTree::get_invalid_instances() const {
+	return process_state.invalid_instances;
 }
 
 PackedStringArray AnimationTree::get_configuration_warnings() const {
@@ -752,9 +745,17 @@ void AnimationTree::_tree_changed() {
 	properties_dirty = true;
 }
 
+void AnimationTree::_node_updated(const ObjectID &p_oid) {
+	// This is for when the animation in AnimationNodeAnimation changes.
+	// or a connection in AnimationNodeBlendTree changes.
+
+	// Ideally, we would only validate relevant instances, but for now, revalidate all.
+	validation_dirty = true;
+}
+
 void AnimationTree::_animation_node_renamed(const ObjectID &p_oid, const String &p_old_name, const String &p_new_name) {
 	//print_line("Node: " + ObjectDB::get_instance(p_oid)->get_class() + " (" + itos(p_oid) + ") renamed: " + p_old_name + " -> " + p_new_name);
-	for (auto &pp : instance_paths[p_oid]) {
+	for (const StringName &pp : instance_paths[p_oid]) {
 		String parent_path = pp;
 		String old_base = parent_path + p_old_name;
 		String new_base = parent_path + p_new_name;
@@ -776,7 +777,7 @@ void AnimationTree::_animation_node_renamed(const ObjectID &p_oid, const String 
 }
 
 void AnimationTree::_animation_node_removed(const ObjectID &p_oid, const StringName &p_node) {
-	for (auto &parent_path : instance_paths[p_oid]) {
+	for (const StringName &parent_path : instance_paths[p_oid]) {
 		String base_path = String(parent_path) + String(p_node);
 
 		for (const PropertyInfo &E : properties) {
@@ -794,27 +795,24 @@ void AnimationTree::_animation_node_removed(const ObjectID &p_oid, const StringN
 void AnimationTree::_update_properties_for_node(const StringName &p_base_path, const Ref<AnimationNode> &p_node) const {
 	ERR_FAIL_COND(p_node.is_null());
 
-	//print_line("Inserting Node: " + p_node->get_class() + " (" + itos(p_node->get_instance_id()) + ") base_path: " + String(p_base_path));
 	instance_paths[p_node->get_instance_id()].insert(p_base_path);
-	//print_line(" - instance_path_count: " + itos(instance_paths[p_node->get_instance_id()].size()));
 
-	const String base_path_str = String(p_base_path);
+	const String base_path_str = p_base_path;
 
 	AnimationNodeInstance &instance = instance_map[p_base_path];
-	instance.base_path = p_base_path;
-	instance.node = p_node;
+	instance.path = p_base_path;
+	instance.resource = p_node;
 
-	if (p_node->get_input_count() && !input_activity_map.has(p_base_path)) {
-		LocalVector<Activity> activity;
+#if ENABLE_ACTIVITY_TRACKING
+	if (p_node->get_input_count()) {
 		for (int i = 0; i < p_node->get_input_count(); i++) {
-			Activity a;
+			AnimationNodeInstance::Activity a;
 			a.activity = 0;
 			a.last_pass = 0;
-			activity.push_back(a);
+			instance.input_activity.push_back(a);
 		}
-		input_activity_map[p_base_path] = activity;
-		input_activity_map_get[base_path_str.substr(0, base_path_str.length() - 1)] = input_activity_map.get_index(p_base_path);
 	}
+#endif
 
 	LocalVector<PropertyInfo> plist;
 	p_node->get_parameter_list(&plist);
@@ -829,8 +827,6 @@ void AnimationTree::_update_properties_for_node(const StringName &p_base_path, c
 			param.second = p_node->is_parameter_read_only(pname);
 		}
 
-		instance.property_parent_map[pname] = key;
-
 		pinfo.name = key;
 		properties.push_back(pinfo);
 	}
@@ -838,13 +834,15 @@ void AnimationTree::_update_properties_for_node(const StringName &p_base_path, c
 	LocalVector<AnimationNode::ChildNode> children;
 	p_node->get_child_nodes(&children);
 
+	// These have to be done in two passes, because _update_properties_for_node invalidates the instance reference.
 	for (const AnimationNode::ChildNode &E : children) {
-		const String child_base = base_path_str + E.name + "/";
-		instance.child_base_cache[E.name] = child_base;
+		ERR_CONTINUE(E.name.is_empty());
+		instance.child_instances[E.name] = nullptr; // Will be set in _update_properties
 	}
 
 	for (const AnimationNode::ChildNode &E : children) {
-		_update_properties_for_node(base_path_str + E.name + "/", E.node);
+		const StringName child_path = base_path_str + E.name + "/";
+		_update_properties_for_node(child_path, E.node);
 	}
 }
 
@@ -853,57 +851,44 @@ void AnimationTree::_update_properties() const {
 		return;
 	}
 
+	// if properties are dirty, so is the validation state.
+	validation_dirty = true;
 	properties.clear();
 	instance_map.clear();
-	input_activity_map.clear();
-	input_activity_map_get.clear();
 	instance_paths.clear();
 
 	if (root_animation_node.is_valid()) {
 		_update_properties_for_node(Animation::PARAMETERS_BASE_PATH, root_animation_node);
 
-		// Now that the properties are stable, we can update each instance.
+		// Now that the properties and instances are stable, we can update them.
 		for (KeyValue<StringName, AnimationNodeInstance> &E : instance_map) {
+			const String &instance_path = E.key;
 			AnimationNodeInstance &instance = E.value;
 
-			// Update AnimationNodeInstance::children_instances and set parents.
-			for (KeyValue<StringName, StringName> &child_name_to_full_path : instance.child_base_cache) {
-				AnimationNodeInstance *child_instance = instance_map.getptr(child_name_to_full_path.value);
-				ERR_CONTINUE(!child_instance);
-
-				instance.children_instances.insert(child_name_to_full_path.key, child_instance);
-				child_instance->parent = &instance;
+			// Update children.
+			for (KeyValue<StringName, AnimationNodeInstance *> &kv : instance.child_instances) {
+				const StringName child_path = instance_path + kv.key + "/";
+				kv.value = instance_map.getptr(child_path);
+				CRASH_COND(!kv.value); // Shouldn't ever happen.
 			}
 
 			// Now properties.
-			const Ref<AnimationNode> &node = E.value.node;
+			const Ref<AnimationNode> &node = instance.resource;
 			ERR_FAIL_COND(node.is_null());
 
+			instance.parameter_ptrs_by_slot.resize_initialized(AnimationNodeInstance::SLOT_MAX);
 			LocalVector<PropertyInfo> plist;
-			instance.parameter_ptrs_by_slot.reserve(plist.size());
 			node->get_parameter_list(&plist);
 			for (const PropertyInfo &pinfo : plist) {
 				StringName pname = pinfo.name;
 
-				const StringName *k = instance.property_parent_map.getptr(pname);
-				ERR_CONTINUE(!k);
-				const StringName &key = *k;
+				Pair<Variant, bool> *pair = property_map.getptr(instance_path + pname);
+				CRASH_COND(!pair); // Shouldn't ever happen.
 
-				Pair<Variant, bool> *p = property_map.getptr(key);
-				ERR_CONTINUE(!p);
-				Pair<Variant, bool> *pair = p;
+				instance.property_ptrs[pname] = &pair->first;
 
-				instance.property_ptrs[pname] = pair;
-				const uint32_t slot_index = instance.parameter_ptrs_by_slot.size();
-				instance.parameter_ptrs_by_slot.push_back(pair);
-
-				if (pname == node->current_length) {
-					instance.slot_current_length = slot_index;
-				} else if (pname == node->current_position) {
-					instance.slot_current_position = slot_index;
-				} else if (pname == node->current_delta) {
-					instance.slot_current_delta = slot_index;
-				}
+				// Some of these get special treatment.
+				instance.maybe_bind_slot_property(pname, &pair->first);
 			}
 		}
 	}
@@ -911,6 +896,69 @@ void AnimationTree::_update_properties() const {
 	properties_dirty = false;
 
 	const_cast<AnimationTree *>(this)->notify_property_list_changed();
+}
+
+void AnimationTree::_validate_animation_graph(const StringName &p_path, const Ref<AnimationNode> &p_node) const {
+	if (p_node.is_null()) {
+		validation_successful = false;
+		return;
+	}
+
+	p_node->validate_node(this, p_path);
+	// We will continue even if the validation is not successful, to gather all errors.
+
+	LocalVector<AnimationNode::ChildNode> children;
+	p_node->get_child_nodes(&children);
+
+	for (const AnimationNode::ChildNode &E : children) {
+		const StringName child_path = String(p_path) + E.name + "/";
+		_validate_animation_graph(child_path, E.node);
+	}
+}
+
+void AnimationTree::_update_connections() {
+	for (KeyValue<StringName, AnimationNodeInstance> &E : instance_map) {
+		AnimationNodeInstance &parent_instance = E.value;
+
+		const AnimationNodeBlendTree *blend_tree = Object::cast_to<AnimationNodeBlendTree>(parent_instance.resource.ptr());
+
+		if (!blend_tree) {
+			continue;
+		}
+
+		{
+			const LocalVector<StringName> *output_connections = blend_tree->get_node_connection_array(SceneStringName(output));
+			parent_instance.connection_instances.resize(1);
+			AnimationNodeInstance *connected_instance = parent_instance.get_child_instance_by_path_or_null(output_connections->operator[](0));
+			parent_instance.connection_instances[0] = connected_instance;
+			CRASH_COND(!connected_instance); // Will never happen.
+		}
+
+		for (const KeyValue<StringName, AnimationNodeInstance *> &kv : parent_instance.child_instances) {
+			AnimationNodeInstance *child_instance = kv.value;
+			const LocalVector<StringName> &child_connections = *blend_tree->get_node_connection_array(kv.key);
+			child_instance->connection_instances.clear();
+			child_instance->connection_instances.resize(child_connections.size());
+			for (uint32_t input = 0; input < child_connections.size(); input++) {
+				const StringName &connected_node_name = child_connections[input];
+				AnimationNodeInstance *connected_instance = parent_instance.get_child_instance_by_path_or_null(connected_node_name);
+				child_instance->connection_instances[input] = connected_instance;
+				CRASH_COND(!connected_instance); // Will never happen.
+			}
+		}
+	}
+}
+
+void AnimationTree::_add_validation_error(const StringName &p_path, const String &p_error, int p_input_index) const {
+	validation_successful = false;
+
+	AnimationNode::InvalidInstance &invalid_instance = process_state.invalid_instances[p_path];
+
+	if (p_input_index == -1) {
+		invalid_instance.errors.push_back(p_error);
+	} else {
+		invalid_instance.input_errors.push_back({ p_input_index, p_error });
+	}
 }
 
 void AnimationTree::_notification(int p_what) {
@@ -1010,19 +1058,25 @@ bool AnimationTree::_set(const StringName &p_name, const Variant &p_value) {
 		return true;
 	}
 #endif // DISABLE_DEPRECATED
-	if (properties_dirty) {
-		_update_properties();
-	}
+	_update_properties();
 
-	if (property_map.has(p_name)) {
-		if (is_inside_tree() && property_map[p_name].second) {
+	if (Pair<Variant, bool> *property_ptr = property_map.getptr(p_name)) {
+		Pair<Variant, bool> *&pair = property_ptr;
+		if (is_inside_tree() && pair->second) {
 			return false; // Prevent to set property by user.
 		}
-		Pair<Variant, bool> &prop = property_map[p_name];
-		Variant value = p_value;
-		if (Animation::validate_type_match(prop.first, value)) {
-			prop.first = value;
+
+		Variant &prop = pair->first;
+		// Only copy variant if needed.
+		if (Animation::needs_type_cast(prop, p_value)) {
+			Variant value = p_value;
+			if (Animation::validate_type_match(prop, value)) {
+				prop = value;
+			}
+		} else {
+			prop = p_value;
 		}
+
 		return true;
 	}
 
@@ -1036,9 +1090,7 @@ bool AnimationTree::_get(const StringName &p_name, Variant &r_ret) const {
 		return true;
 	}
 #endif // DISABLE_DEPRECATED
-	if (properties_dirty) {
-		_update_properties();
-	}
+	_update_properties();
 
 	if (const Pair<Variant, bool> *p = property_map.getptr(p_name)) {
 		r_ret = p->first;
@@ -1049,38 +1101,35 @@ bool AnimationTree::_get(const StringName &p_name, Variant &r_ret) const {
 }
 
 void AnimationTree::_get_property_list(List<PropertyInfo> *p_list) const {
-	if (properties_dirty) {
-		_update_properties();
-	}
+	_update_properties();
 
 	for (const PropertyInfo &E : properties) {
 		p_list->push_back(E);
 	}
 }
 
+#if ENABLE_ACTIVITY_TRACKING
 real_t AnimationTree::get_connection_activity(const StringName &p_path, int p_connection) const {
-	if (!input_activity_map_get.has(p_path)) {
+	const AnimationNodeInstance *a = get_node_instance_by_path_or_null(p_path);
+	if (!a) {
 		return 0;
 	}
 
-	int index = input_activity_map_get[p_path];
-	const LocalVector<Activity> &activity = input_activity_map.get_by_index(index).value;
-
+	const LocalVector<AnimationNodeInstance::Activity> &activity = a->input_activity;
 	if (p_connection < 0 || p_connection >= (int64_t)activity.size() || activity[p_connection].last_pass != process_pass) {
 		return 0;
 	}
 
 	return activity[p_connection].activity;
 }
+#endif
 
 #ifdef TOOLS_ENABLED
 String AnimationTree::get_editor_error_message() const {
 	if (!is_active()) {
 		return TTR("The AnimationTree is inactive.\nActivate it in the inspector to enable playback; check node warnings if activation fails.");
 	} else if (!is_enabled()) {
-		return TTR("The AnimationTree node (or one of its parents) has its process mode set to Disabled.\nChange the process mode in the inspector to allow playback.");
-	} else if (is_state_invalid()) {
-		return get_invalid_state_reason();
+		return TTR("The AnimationTree node (or one of its ancestors) has its process mode set to Disabled.\nChange the process mode in the inspector to allow playback.");
 	}
 
 	return "";

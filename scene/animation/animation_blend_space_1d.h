@@ -80,6 +80,8 @@ protected:
 	virtual void _animation_node_removed(const ObjectID &p_oid, const StringName &p_node) override;
 
 public:
+	void validate_node(const AnimationTree *p_tree, const StringName &p_path) const override;
+
 	virtual void get_parameter_list(LocalVector<PropertyInfo> *r_list) const override;
 	virtual Variant get_parameter_default_value(const StringName &p_parameter) const override;
 

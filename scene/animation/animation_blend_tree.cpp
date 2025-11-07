@@ -33,14 +33,31 @@
 #include "scene/resources/animation.h"
 
 void AnimationNodeAnimation::set_animation(const StringName &p_name) {
+	if (animation == p_name) {
+		return;
+	}
 	animation = p_name;
+	animation_version++;
+	if (unlikely(animation_version == 0)) {
+		animation_version = 1;
+	}
+	_node_updated(get_instance_id());
 }
 
 StringName AnimationNodeAnimation::get_animation() const {
 	return animation;
 }
 
-Vector<String> (*AnimationNodeAnimation::get_editable_animation_list)() = nullptr;
+LocalVector<StringName> (*AnimationNodeAnimation::get_editable_animation_list)() = nullptr;
+
+void AnimationNodeAnimation::validate_node(const AnimationTree *p_tree, const StringName &p_path) const {
+	AnimationRootNode::validate_node(p_tree, p_path);
+
+	const Ref<Animation> &animation_resource = p_tree->get_animation_or_null(animation);
+	if (animation_resource.is_null()) {
+		add_validation_error(p_tree, p_path, vformat(RTR("Animation '%s' not found."), animation));
+	}
+}
 
 void AnimationNodeAnimation::get_parameter_list(LocalVector<PropertyInfo> *r_list) const {
 	AnimationNode::get_parameter_list(r_list);
@@ -58,30 +75,11 @@ Variant AnimationNodeAnimation::get_parameter_default_value(const StringName &p_
 	return 0.0;
 }
 
-AnimationNode::NodeTimeInfo AnimationNodeAnimation::get_node_time_info(AnimationNodeInstance &instance, ProcessState &p_process_state) const {
-	NodeTimeInfo nti;
-	const Ref<Animation> &anim = p_process_state.tree->get_animation_or_null(animation);
-	if (anim.is_null()) {
-		return nti;
-	}
-
-	if (use_custom_timeline) {
-		nti.length = timeline_length;
-		nti.loop_mode = loop_mode;
-	} else {
-		nti.length = (double)anim->get_length();
-		nti.loop_mode = anim->get_loop_mode();
-	}
-	nti.position = instance.get_parameter(current_position);
-
-	return nti;
-}
-
 void AnimationNodeAnimation::_validate_property(PropertyInfo &p_property) const {
 	if (Engine::get_singleton()->is_editor_hint() && p_property.name == "animation" && get_editable_animation_list) {
-		Vector<String> names = get_editable_animation_list();
+		LocalVector<StringName> names = get_editable_animation_list();
 		String anims;
-		for (int i = 0; i < names.size(); i++) {
+		for (uint32_t i = 0; i < names.size(); i++) {
 			if (i > 0) {
 				anims += ",";
 			}
@@ -100,50 +98,27 @@ void AnimationNodeAnimation::_validate_property(PropertyInfo &p_property) const 
 	}
 }
 
-AnimationNode::NodeTimeInfo AnimationNodeAnimation::process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	p_process_state.is_testing = p_test_only;
-
-	AnimationMixer::PlaybackInfo pi = p_playback_info;
-	if (p_playback_info.seeked) {
-		if (p_playback_info.is_external_seeking) {
-			pi.delta = get_node_time_info(p_instance, p_process_state).position - p_playback_info.time;
-		}
-	} else {
-		pi.time = get_node_time_info(p_instance, p_process_state).position + (p_instance.get_parameter(backward) ? -p_playback_info.delta : p_playback_info.delta);
-	}
-
-	NodeTimeInfo nti = _process(p_process_state, p_instance, pi, p_test_only);
-
-	if (!p_test_only) {
-		set_node_time_info(p_instance, p_process_state, nti);
-	}
-
-	return nti;
-}
-
 AnimationNode::NodeTimeInfo AnimationNodeAnimation::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	const Ref<Animation> &anim = p_process_state.tree->get_animation_or_null(animation);
-	if (anim.is_null()) {
-		if (AnimationNodeBlendTree *tree = Object::cast_to<AnimationNodeBlendTree>(p_instance.parent_node)) {
-			const StringName &node_name = tree->get_node_name(*this);
-			make_invalid(p_process_state, vformat(RTR("On BlendTree node '%s', animation not found: '%s'"), node_name, animation));
-		} else {
-			make_invalid(p_process_state, vformat(RTR("Animation not found: '%s'"), animation));
-		}
+	_update_animation_cache(p_process_state.tree, p_instance);
+	const Ref<Animation> &anim = p_instance.cached_animation;
+	// Should not ever happen due to validation earlier.
+	ERR_FAIL_COND_V(anim.is_null(), NodeTimeInfo());
+	double anim_size = anim->get_length();
 
-		return NodeTimeInfo();
+	double cur_len;
+	Animation::LoopMode cur_loop_mode;
+	if (use_custom_timeline) {
+		cur_len = timeline_length;
+		cur_loop_mode = loop_mode;
+	} else {
+		cur_len = anim_size;
+		cur_loop_mode = anim->get_loop_mode();
 	}
 
-	double anim_size = (double)anim->get_length();
-
-	NodeTimeInfo cur_nti = get_node_time_info(p_instance, p_process_state);
-	double cur_len = cur_nti.length;
 	double cur_time = p_playback_info.time;
 	double cur_delta = p_playback_info.delta;
-	bool cur_backward = p_instance.get_parameter(backward);
-
-	Animation::LoopMode cur_loop_mode = cur_nti.loop_mode;
-	double prev_time = cur_nti.position;
+	bool cur_backward = p_instance.get_parameter_backward();
+	double prev_time = p_instance.get_parameter_current_position();
 
 	Animation::LoopedFlag looped_flag = Animation::LOOPED_FLAG_NONE;
 	bool node_backward = play_mode == PLAY_MODE_BACKWARD;
@@ -281,7 +256,7 @@ AnimationNode::NodeTimeInfo AnimationNodeAnimation::_process(ProcessState &p_pro
 		blend_animation(p_process_state, p_instance, animation, pi);
 	}
 
-	p_instance.set_parameter(backward, cur_backward, p_process_state.is_testing);
+	p_instance.set_parameter_backward(cur_backward, p_process_state.is_testing);
 
 	return nti;
 }
@@ -299,11 +274,11 @@ AnimationNodeAnimation::PlayMode AnimationNodeAnimation::get_play_mode() const {
 }
 
 void AnimationNodeAnimation::set_backward(AnimationNodeInstance &p_instance, ProcessState &p_process_state, bool p_backward) {
-	p_instance.set_parameter(backward, p_backward, p_process_state.is_testing);
+	p_instance.set_parameter_backward(p_backward, p_process_state.is_testing);
 }
 
 bool AnimationNodeAnimation::is_backward(AnimationNodeInstance &p_instance, ProcessState &p_process_state) const {
-	return p_instance.get_parameter(backward);
+	return p_instance.get_parameter_backward();
 }
 
 void AnimationNodeAnimation::set_advance_on_start(bool p_advance_on_start) {
@@ -392,6 +367,21 @@ void AnimationNodeAnimation::_bind_methods() {
 
 	BIND_ENUM_CONSTANT(PLAY_MODE_FORWARD);
 	BIND_ENUM_CONSTANT(PLAY_MODE_BACKWARD);
+}
+
+void AnimationNodeAnimation::_update_animation_cache(AnimationTree *p_tree, AnimationNodeInstance &p_instance) const {
+	if (p_instance.cached_animation_version == animation_version) {
+		return;
+	}
+
+	const Ref<Animation> &anim = p_tree->get_animation_or_null(animation);
+	if (anim.is_null()) {
+		// I don't think this can even occur with validation now.
+		return;
+	}
+
+	p_instance.cached_animation = anim;
+	p_instance.cached_animation_version = animation_version;
 }
 
 AnimationNodeAnimation::AnimationNodeAnimation() {
@@ -537,15 +527,15 @@ bool AnimationNodeOneShot::has_filter() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	OneShotRequest cur_request = static_cast<OneShotRequest>((int)p_instance.get_parameter(request));
-	bool cur_active = p_instance.get_parameter(active);
-	bool cur_internal_active = p_instance.get_parameter(internal_active);
-	NodeTimeInfo cur_nti = get_node_time_info(p_instance, p_process_state);
-	double cur_time_to_restart = p_instance.get_parameter(time_to_restart);
-	double cur_fade_in_remaining = p_instance.get_parameter(fade_in_remaining);
-	double cur_fade_out_remaining = p_instance.get_parameter(fade_out_remaining);
+	OneShotRequest cur_request = static_cast<OneShotRequest>(p_instance.get_parameter_request());
+	bool cur_active = p_instance.get_parameter_active();
+	bool cur_internal_active = p_instance.get_parameter_internal_active();
+	double prev_position = p_instance.get_parameter_current_position();
+	double cur_time_to_restart = p_instance.get_parameter_time_to_restart();
+	double cur_fade_in_remaining = p_instance.get_parameter_fade_in_remaining();
+	double cur_fade_out_remaining = p_instance.get_parameter_fade_out_remaining();
 
-	p_instance.set_parameter(request, ONE_SHOT_REQUEST_NONE, p_process_state.is_testing);
+	p_instance.set_parameter_request(ONE_SHOT_REQUEST_NONE, p_process_state.is_testing);
 
 	bool is_shooting = true;
 	bool clear_remaining_fade = false;
@@ -563,9 +553,9 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 
 	bool do_start = cur_request == ONE_SHOT_REQUEST_FIRE;
 	if (cur_request == ONE_SHOT_REQUEST_ABORT) {
-		p_instance.set_parameter(internal_active, false, p_process_state.is_testing);
-		p_instance.set_parameter(active, false, p_process_state.is_testing);
-		p_instance.set_parameter(time_to_restart, -1, p_process_state.is_testing);
+		p_instance.set_parameter_internal_active(false, p_process_state.is_testing);
+		p_instance.set_parameter_active(false, p_process_state.is_testing);
+		p_instance.set_parameter_time_to_restart(-1, p_process_state.is_testing);
 		is_shooting = false;
 	} else if (cur_request == ONE_SHOT_REQUEST_FADE_OUT && !is_fading_out) { // If fading, keep current fade.
 		if (cur_active) {
@@ -577,15 +567,15 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 			// Shot is ended, do nothing.
 			is_shooting = false;
 		}
-		p_instance.set_parameter(internal_active, false, p_process_state.is_testing);
-		p_instance.set_parameter(time_to_restart, -1, p_process_state.is_testing);
+		p_instance.set_parameter_internal_active(false, p_process_state.is_testing);
+		p_instance.set_parameter_time_to_restart(-1, p_process_state.is_testing);
 	} else if (!do_start && !cur_active) {
 		if (Animation::is_greater_or_equal_approx(cur_time_to_restart, 0) && !p_seek) {
 			cur_time_to_restart -= abs_delta;
 			if (Animation::is_less_approx(cur_time_to_restart, 0)) {
 				do_start = true; // Restart.
 			}
-			p_instance.set_parameter(time_to_restart, cur_time_to_restart, p_process_state.is_testing);
+			p_instance.set_parameter_time_to_restart(cur_time_to_restart, p_process_state.is_testing);
 		}
 		if (!do_start) {
 			is_shooting = false;
@@ -597,11 +587,11 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 	if (clear_remaining_fade) {
 		os_seek = false;
 		cur_fade_out_remaining = 0;
-		p_instance.set_parameter(fade_out_remaining, 0, p_process_state.is_testing);
+		p_instance.set_parameter_fade_out_remaining(0, p_process_state.is_testing);
 		if (is_fading_out) {
 			is_fading_out = false;
-			p_instance.set_parameter(internal_active, false, p_process_state.is_testing);
-			p_instance.set_parameter(active, false, p_process_state.is_testing);
+			p_instance.set_parameter_internal_active(false, p_process_state.is_testing);
+			p_instance.set_parameter_active(false, p_process_state.is_testing);
 		}
 	}
 
@@ -617,9 +607,9 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 			cur_fade_in_remaining = fade_in; // If already active, don't fade-in again.
 		}
 		cur_internal_active = true;
-		p_instance.set_parameter(request, ONE_SHOT_REQUEST_NONE, p_process_state.is_testing);
-		p_instance.set_parameter(internal_active, true, p_process_state.is_testing);
-		p_instance.set_parameter(active, true, p_process_state.is_testing);
+		p_instance.set_parameter_request(ONE_SHOT_REQUEST_NONE, p_process_state.is_testing);
+		p_instance.set_parameter_internal_active(true, p_process_state.is_testing);
+		p_instance.set_parameter_active(true, p_process_state.is_testing);
 	}
 
 	real_t blend = 1.0;
@@ -664,7 +654,7 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 	if (do_start) {
 		pi.time = 0;
 	} else if (os_seek) {
-		pi.time = cur_nti.position;
+		pi.time = prev_position;
 	}
 	pi.seeked = os_seek;
 	pi.weight = Math::is_zero_approx(blend) ? CMP_EPSILON : blend;
@@ -681,17 +671,17 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 			is_fading_out = true;
 			cur_fade_out_remaining = os_rem + abs_delta;
 			cur_fade_in_remaining = 0;
-			p_instance.set_parameter(internal_active, false, p_process_state.is_testing);
+			p_instance.set_parameter_internal_active(false, p_process_state.is_testing);
 		}
 	}
 
 	if (!p_seek) {
 		if (Animation::is_less_or_equal_approx(os_nti.get_remain(break_loop_at_end), 0) || (is_fading_out && Animation::is_less_or_equal_approx(cur_fade_out_remaining, 0))) {
-			p_instance.set_parameter(internal_active, false, p_process_state.is_testing);
-			p_instance.set_parameter(active, false, p_process_state.is_testing);
+			p_instance.set_parameter_internal_active(false, p_process_state.is_testing);
+			p_instance.set_parameter_active(false, p_process_state.is_testing);
 			if (auto_restart) {
 				double restart_sec = auto_restart_delay + Math::randd() * auto_restart_random_delay;
-				p_instance.set_parameter(time_to_restart, restart_sec, p_process_state.is_testing);
+				p_instance.set_parameter_time_to_restart(restart_sec, p_process_state.is_testing);
 			}
 		}
 		if (!do_start) {
@@ -700,8 +690,8 @@ AnimationNode::NodeTimeInfo AnimationNodeOneShot::_process(ProcessState &p_proce
 		cur_fade_out_remaining = MAX(0, cur_fade_out_remaining - abs_delta);
 	}
 
-	p_instance.set_parameter(fade_in_remaining, cur_fade_in_remaining, p_process_state.is_testing);
-	p_instance.set_parameter(fade_out_remaining, cur_fade_out_remaining, p_process_state.is_testing);
+	p_instance.set_parameter_fade_in_remaining(cur_fade_in_remaining, p_process_state.is_testing);
+	p_instance.set_parameter_fade_in_remaining(cur_fade_out_remaining, p_process_state.is_testing);
 
 	return cur_internal_active ? os_nti : main_nti;
 }
@@ -787,7 +777,7 @@ bool AnimationNodeAdd2::has_filter() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeAdd2::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double amount = p_instance.get_parameter(add_amount);
+	double amount = p_instance.get_parameter_add_amount();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = 1.0;
@@ -828,7 +818,7 @@ bool AnimationNodeAdd3::has_filter() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeAdd3::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double amount = p_instance.get_parameter(add_amount);
+	double amount = p_instance.get_parameter_add_amount();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = MAX(0, -amount);
@@ -868,7 +858,7 @@ String AnimationNodeBlend2::get_caption() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeBlend2::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double amount = p_instance.get_parameter(blend_amount);
+	double amount = p_instance.get_parameter_blend_amount();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = 1.0 - amount;
@@ -909,7 +899,7 @@ String AnimationNodeBlend3::get_caption() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeBlend3::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double amount = p_instance.get_parameter(blend_amount);
+	double amount = p_instance.get_parameter_blend_amount();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = MAX(0, -amount);
@@ -953,7 +943,7 @@ bool AnimationNodeSub2::has_filter() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeSub2::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double amount = p_instance.get_parameter(sub_amount);
+	double amount = p_instance.get_parameter_sub_amount();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	// Out = Sub.Transform3D^(-1) * In.Transform3D
@@ -990,7 +980,7 @@ String AnimationNodeTimeScale::get_caption() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeTimeScale::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double cur_scale = p_instance.get_parameter(scale);
+	double cur_scale = p_instance.get_parameter_scale();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = 1.0;
@@ -1034,7 +1024,7 @@ bool AnimationNodeTimeSeek::is_explicit_elapse() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeTimeSeek::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	double cur_seek_pos = p_instance.get_parameter(seek_pos_request);
+	double cur_seek_pos = p_instance.get_parameter_seek_pos_request();
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = 1.0;
@@ -1042,7 +1032,7 @@ AnimationNode::NodeTimeInfo AnimationNodeTimeSeek::_process(ProcessState &p_proc
 		pi.time = cur_seek_pos;
 		pi.seeked = true;
 		pi.is_external_seeking = explicit_elapse;
-		p_instance.set_parameter(seek_pos_request, -1.0, p_process_state.is_testing); // Reset.
+		p_instance.set_parameter_seek_pos_request(-1.0, p_process_state.is_testing); // Reset.
 	}
 
 	return blend_input(p_process_state, p_instance, 0, pi, FILTER_IGNORE, true, p_test_only);
@@ -1259,12 +1249,11 @@ bool AnimationNodeTransition::is_allow_transition_to_self() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeTransition::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	const String &cur_transition_request = p_instance.get_parameter(transition_request);
-	int cur_current_index = p_instance.get_parameter(current_index);
-	int cur_prev_index = p_instance.get_parameter(prev_index);
+	const String &cur_transition_request = p_instance.get_parameter_transition_request();
+	int cur_current_index = p_instance.get_parameter_current_index();
+	int cur_prev_index = p_instance.get_parameter_prev_index();
 
-	NodeTimeInfo cur_nti = get_node_time_info(p_instance, p_process_state);
-	double cur_prev_xfading = p_instance.get_parameter(prev_xfading);
+	double cur_prev_xfading = p_instance.get_parameter_prev_xfading();
 
 	bool switched = false;
 	bool restart = false;
@@ -1272,16 +1261,16 @@ AnimationNode::NodeTimeInfo AnimationNodeTransition::_process(ProcessState &p_pr
 
 	if (pending_update) {
 		if (cur_current_index < 0 || cur_current_index >= get_input_count()) {
-			p_instance.set_parameter(prev_index, -1, p_process_state.is_testing);
+			p_instance.set_parameter_prev_index(-1, p_process_state.is_testing);
 			if (get_input_count() > 0) {
-				p_instance.set_parameter(current_index, 0, p_process_state.is_testing);
-				p_instance.set_parameter(current_state, get_input_name(0), p_process_state.is_testing);
+				p_instance.set_parameter_current_index(0, p_process_state.is_testing);
+				p_instance.set_parameter_current_state(get_input_name(0), p_process_state.is_testing);
 			} else {
-				p_instance.set_parameter(current_index, -1, p_process_state.is_testing);
-				p_instance.set_parameter(current_state, StringName(), p_process_state.is_testing);
+				p_instance.set_parameter_current_index(-1, p_process_state.is_testing);
+				p_instance.set_parameter_current_state(StringName(), p_process_state.is_testing);
 			}
 		} else {
-			p_instance.set_parameter(current_state, get_input_name(cur_current_index), p_process_state.is_testing);
+			p_instance.set_parameter_current_state(get_input_name(cur_current_index), p_process_state.is_testing);
 		}
 		pending_update = false;
 	}
@@ -1306,22 +1295,22 @@ AnimationNode::NodeTimeInfo AnimationNodeTransition::_process(ProcessState &p_pr
 			} else {
 				switched = true;
 				cur_prev_index = cur_current_index;
-				p_instance.set_parameter(prev_index, cur_current_index, p_process_state.is_testing);
+				p_instance.set_parameter_prev_index(cur_current_index, p_process_state.is_testing);
 				cur_current_index = new_idx;
-				p_instance.set_parameter(current_index, cur_current_index, p_process_state.is_testing);
-				p_instance.set_parameter(current_state, cur_transition_request, p_process_state.is_testing);
+				p_instance.set_parameter_current_index(cur_current_index, p_process_state.is_testing);
+				p_instance.set_parameter_current_state(cur_transition_request, p_process_state.is_testing);
 			}
 		} else {
 			ERR_PRINT("No such input: '" + cur_transition_request + "'");
 		}
-		p_instance.set_parameter(transition_request, String(), p_process_state.is_testing);
+		p_instance.set_parameter_transition_request(String(), p_process_state.is_testing);
 	}
 
 	if (clear_remaining_fade) {
 		cur_prev_xfading = 0;
-		p_instance.set_parameter(prev_xfading, 0, p_process_state.is_testing);
+		p_instance.set_parameter_prev_xfading(0, p_process_state.is_testing);
 		cur_prev_index = -1;
-		p_instance.set_parameter(prev_index, -1, p_process_state.is_testing);
+		p_instance.set_parameter_prev_index(-1, p_process_state.is_testing);
 	}
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
@@ -1351,11 +1340,12 @@ AnimationNode::NodeTimeInfo AnimationNodeTransition::_process(ProcessState &p_pr
 		}
 	}
 
+	NodeTimeInfo cur_nti;
 	if (cur_prev_index < 0) { // Process current animation, check for transition.
 		pi.weight = 1.0;
 		cur_nti = blend_input(p_process_state, p_instance, cur_current_index, pi, FILTER_IGNORE, true, p_test_only);
 		if (input_data[cur_current_index].auto_advance && Animation::is_less_or_equal_approx(cur_nti.get_remain(input_data[cur_current_index].break_loop_at_end), xfade_time)) {
-			p_instance.set_parameter(transition_request, get_input_name((cur_current_index + 1) % get_input_count()), p_process_state.is_testing);
+			p_instance.set_parameter_transition_request(get_input_name((cur_current_index + 1) % get_input_count()), p_process_state.is_testing);
 		}
 	} else { // Cross-fading from prev to current.
 
@@ -1387,13 +1377,13 @@ AnimationNode::NodeTimeInfo AnimationNodeTransition::_process(ProcessState &p_pr
 		blend_input(p_process_state, p_instance, cur_prev_index, pi, FILTER_IGNORE, true, p_test_only);
 		if (!p_seek) {
 			if (Animation::is_less_or_equal_approx(cur_prev_xfading, 0)) {
-				p_instance.set_parameter(prev_index, -1, p_process_state.is_testing);
+				p_instance.set_parameter_prev_index(-1, p_process_state.is_testing);
 			}
 			cur_prev_xfading -= Math::abs(p_playback_info.delta);
 		}
 	}
 
-	p_instance.set_parameter(prev_xfading, cur_prev_xfading, p_process_state.is_testing);
+	p_instance.set_parameter_prev_xfading(cur_prev_xfading, p_process_state.is_testing);
 
 	return cur_nti;
 }
@@ -1469,37 +1459,14 @@ void AnimationNodeBlendTree::add_node(const StringName &p_name, const Ref<Animat
 	emit_changed();
 	emit_signal(SNAME("tree_changed"));
 
-	p_node->connect(SNAME("tree_changed"), callable_mp(this, &AnimationNodeBlendTree::_tree_changed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect(SNAME("animation_node_renamed"), callable_mp(this, &AnimationNodeBlendTree::_animation_node_renamed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect(SNAME("animation_node_removed"), callable_mp(this, &AnimationNodeBlendTree::_animation_node_removed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect_changed(callable_mp(this, &AnimationNodeBlendTree::_node_changed).bind(p_name), CONNECT_REFERENCE_COUNTED);
+	_add_node(p_node);
+	p_node->connect_changed(callable_mp(this, &AnimationNodeBlendTree::_child_node_changed).bind(p_name), CONNECT_REFERENCE_COUNTED);
 }
 
 Ref<AnimationNode> AnimationNodeBlendTree::get_node(const StringName &p_name) const {
 	const Node *node = nodes.getptr(p_name);
 	ERR_FAIL_NULL_V(node, Ref<AnimationNode>());
 	return node->node;
-}
-
-const Ref<AnimationNode> &AnimationNodeBlendTree::get_node_or_null(const StringName &p_name) const {
-	const Node *node = nodes.getptr(p_name);
-	if (!node) {
-		const static Ref<AnimationNode> empty = Ref<AnimationNode>();
-		return empty;
-	}
-	return node->node;
-}
-
-// Keep in mind multiple Nodes can use the same AnimationNode.
-const StringName &AnimationNodeBlendTree::get_node_name(const AnimationNode &p_node) const {
-	for (const KeyValue<StringName, Node> &E : nodes) {
-		if (E.value.node.ptr() == &p_node) {
-			return E.key;
-		}
-	}
-
-	static const StringName empty = StringName();
-	ERR_FAIL_V(empty);
 }
 
 void AnimationNodeBlendTree::set_node_position(const StringName &p_node, const Vector2 &p_position) {
@@ -1513,16 +1480,10 @@ Vector2 AnimationNodeBlendTree::get_node_position(const StringName &p_node) cons
 }
 
 void AnimationNodeBlendTree::get_child_nodes(LocalVector<ChildNode> *r_child_nodes) {
-	Vector<StringName> ns;
-
 	for (const KeyValue<StringName, Node> &E : nodes) {
-		ns.push_back(E.key);
-	}
-
-	for (int i = 0; i < ns.size(); i++) {
 		ChildNode cn;
-		cn.name = ns[i];
-		cn.node = nodes[cn.name].node;
+		cn.name = E.key;
+		cn.node = E.value.node;
 		r_child_nodes->push_back(cn);
 	}
 }
@@ -1531,10 +1492,10 @@ bool AnimationNodeBlendTree::has_node(const StringName &p_name) const {
 	return nodes.has(p_name);
 }
 
-Vector<StringName> AnimationNodeBlendTree::get_node_connection_array(const StringName &p_name) const {
+const LocalVector<StringName> *AnimationNodeBlendTree::get_node_connection_array(const StringName &p_name) const {
 	const Node *node = nodes.getptr(p_name);
-	ERR_FAIL_NULL_V(node, Vector<StringName>());
-	return node->connections;
+	ERR_FAIL_NULL_V(node, nullptr);
+	return &node->connections;
 }
 
 void AnimationNodeBlendTree::remove_node(const StringName &p_name) {
@@ -1543,19 +1504,17 @@ void AnimationNodeBlendTree::remove_node(const StringName &p_name) {
 
 	{
 		Ref<AnimationNode> node = nodes[p_name].node;
-		node->disconnect(SNAME("tree_changed"), callable_mp(this, &AnimationNodeBlendTree::_tree_changed));
-		node->disconnect(SNAME("animation_node_renamed"), callable_mp(this, &AnimationNodeBlendTree::_animation_node_renamed));
-		node->disconnect(SNAME("animation_node_removed"), callable_mp(this, &AnimationNodeBlendTree::_animation_node_removed));
-		node->disconnect_changed(callable_mp(this, &AnimationNodeBlendTree::_node_changed));
+		_remove_node(node);
+		node->disconnect_changed(callable_mp(this, &AnimationNodeBlendTree::_child_node_changed));
 	}
 
 	nodes.erase(p_name);
 
 	// Erase connections to name.
 	for (KeyValue<StringName, Node> &E : nodes) {
-		for (int i = 0; i < E.value.connections.size(); i++) {
+		for (uint32_t i = 0; i < E.value.connections.size(); i++) {
 			if (E.value.connections[i] == p_name) {
-				E.value.connections.write[i] = StringName();
+				E.value.connections[i] = StringName();
 			}
 		}
 	}
@@ -1571,21 +1530,21 @@ void AnimationNodeBlendTree::rename_node(const StringName &p_name, const StringN
 	ERR_FAIL_COND(p_name == SceneStringName(output));
 	ERR_FAIL_COND(p_new_name == SceneStringName(output));
 
-	nodes[p_name].node->disconnect_changed(callable_mp(this, &AnimationNodeBlendTree::_node_changed));
+	nodes[p_name].node->disconnect_changed(callable_mp(this, &AnimationNodeBlendTree::_child_node_changed));
 
 	nodes[p_new_name] = nodes[p_name];
 	nodes.erase(p_name);
 
 	// Rename connections.
 	for (KeyValue<StringName, Node> &E : nodes) {
-		for (int i = 0; i < E.value.connections.size(); i++) {
+		for (uint32_t i = 0; i < E.value.connections.size(); i++) {
 			if (E.value.connections[i] == p_name) {
-				E.value.connections.write[i] = p_new_name;
+				E.value.connections[i] = p_new_name;
 			}
 		}
 	}
 	// Connection must be done with new name.
-	nodes[p_new_name].node->connect_changed(callable_mp(this, &AnimationNodeBlendTree::_node_changed).bind(p_new_name), CONNECT_REFERENCE_COUNTED);
+	nodes[p_new_name].node->connect_changed(callable_mp(this, &AnimationNodeBlendTree::_child_node_changed).bind(p_new_name), CONNECT_REFERENCE_COUNTED);
 
 	emit_signal(SNAME("animation_node_renamed"), get_instance_id(), p_name, p_new_name);
 	emit_signal(SNAME("tree_changed"));
@@ -1598,27 +1557,29 @@ void AnimationNodeBlendTree::connect_node(const StringName &p_input_node, int p_
 	ERR_FAIL_COND(p_input_node == p_output_node);
 
 	Ref<AnimationNode> input = nodes[p_input_node].node;
-	ERR_FAIL_INDEX(p_input_index, nodes[p_input_node].connections.size());
+	ERR_FAIL_INDEX(p_input_index, (int)nodes[p_input_node].connections.size());
 
 	for (KeyValue<StringName, Node> &E : nodes) {
-		for (int i = 0; i < E.value.connections.size(); i++) {
+		for (uint32_t i = 0; i < E.value.connections.size(); i++) {
 			StringName output = E.value.connections[i];
 			ERR_FAIL_COND(output == p_output_node);
 		}
 	}
 
-	nodes[p_input_node].connections.write[p_input_index] = p_output_node;
+	nodes[p_input_node].connections[p_input_index] = p_output_node;
 
 	emit_changed();
+	_node_updated(input->get_instance_id());
 }
 
 void AnimationNodeBlendTree::disconnect_node(const StringName &p_node, int p_input_index) {
 	ERR_FAIL_COND(!nodes.has(p_node));
 
 	Ref<AnimationNode> input = nodes[p_node].node;
-	ERR_FAIL_INDEX(p_input_index, nodes[p_node].connections.size());
+	ERR_FAIL_INDEX(p_input_index, (int)nodes[p_node].connections.size());
 
-	nodes[p_node].connections.write[p_input_index] = StringName();
+	nodes[p_node].connections[p_input_index] = StringName();
+	_node_updated(input->get_instance_id());
 }
 
 AnimationNodeBlendTree::ConnectionError AnimationNodeBlendTree::can_connect_node(const StringName &p_input_node, int p_input_index, const StringName &p_output_node) const {
@@ -1636,7 +1597,7 @@ AnimationNodeBlendTree::ConnectionError AnimationNodeBlendTree::can_connect_node
 
 	Ref<AnimationNode> input = nodes[p_input_node].node;
 
-	if (p_input_index < 0 || p_input_index >= nodes[p_input_node].connections.size()) {
+	if (p_input_index < 0 || p_input_index >= (int)nodes[p_input_node].connections.size()) {
 		return CONNECTION_ERROR_NO_INPUT_INDEX;
 	}
 
@@ -1645,7 +1606,7 @@ AnimationNodeBlendTree::ConnectionError AnimationNodeBlendTree::can_connect_node
 	}
 
 	for (const KeyValue<StringName, Node> &E : nodes) {
-		for (int i = 0; i < E.value.connections.size(); i++) {
+		for (uint32_t i = 0; i < E.value.connections.size(); i++) {
 			const StringName output = E.value.connections[i];
 			if (output == p_output_node) {
 				return CONNECTION_ERROR_CONNECTION_EXISTS;
@@ -1655,9 +1616,9 @@ AnimationNodeBlendTree::ConnectionError AnimationNodeBlendTree::can_connect_node
 	return CONNECTION_OK;
 }
 
-void AnimationNodeBlendTree::get_node_connections(List<NodeConnection> *r_connections) const {
+void AnimationNodeBlendTree::get_node_connections(LocalVector<NodeConnection> *r_connections) const {
 	for (const KeyValue<StringName, Node> &E : nodes) {
-		for (int i = 0; i < E.value.connections.size(); i++) {
+		for (uint32_t i = 0; i < E.value.connections.size(); i++) {
 			const StringName output = E.value.connections[i];
 			if (output != StringName()) {
 				NodeConnection nc;
@@ -1678,14 +1639,11 @@ AnimationNode::NodeTimeInfo AnimationNodeBlendTree::_process(ProcessState &p_pro
 	const Ref<AnimationNodeOutput> output = nodes[SceneStringName(output)].node;
 	ERR_FAIL_COND_V(output.is_null(), NodeTimeInfo());
 
-	p_instance.connections = nodes[SceneStringName(output)].connections;
-	p_instance.parent_node = this;
-
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = 1.0;
 
 	AnimationNodeInstance &output_instance = p_instance.get_child_instance_by_path(SceneStringName(output));
-	return _blend_node(p_process_state, p_instance, output_instance, SNAME("output"), this, pi, FILTER_IGNORE, true, p_test_only, nullptr);
+	return _blend_node(p_process_state, p_instance, output_instance, pi, FILTER_IGNORE, true, p_test_only, nullptr);
 }
 
 LocalVector<StringName> AnimationNodeBlendTree::get_node_list() const {
@@ -1773,7 +1731,7 @@ bool AnimationNodeBlendTree::_get(const StringName &p_name, Variant &r_ret) cons
 			}
 		}
 	} else if (prop_name == "node_connections") {
-		List<NodeConnection> nc;
+		LocalVector<NodeConnection> nc;
 		get_node_connections(&nc);
 		Array conns;
 		conns.resize(nc.size() * 3);
@@ -1830,7 +1788,39 @@ void AnimationNodeBlendTree::reset_state() {
 	emit_signal(SNAME("tree_changed"));
 }
 
-void AnimationNodeBlendTree::_node_changed(const StringName &p_node) {
+void AnimationNodeBlendTree::validate_node(const AnimationTree *p_tree, const StringName &p_path) const {
+	AnimationRootNode::validate_node(p_tree, p_path);
+
+	// Validate output connection.
+	{
+		const LocalVector<StringName> *output_connections = get_node_connection_array(SceneStringName(output));
+		const StringName &node_name = output_connections->operator[](0);
+
+		if (const Node *child_node = nodes.getptr(node_name); !child_node) {
+			add_validation_error(p_tree, String(p_path) + SceneStringName(output) + "/", TTR("Nothing connected to output."));
+		}
+	}
+
+	// Rest of children.
+	for (const KeyValue<StringName, Node> &E : nodes) {
+		const Node &child = E.value;
+
+		// Skip output node, already validated.
+		if (E.key == SceneStringName(output)) {
+			continue;
+		}
+
+		for (uint32_t input = 0; input < child.connections.size(); input++) {
+			const StringName &connected_node_name = child.connections[input];
+			if (const Node *connected_to = nodes.getptr(connected_node_name); !connected_to) {
+				StringName path = String(p_path) + String(E.key) + "/";
+				add_validation_error(p_tree, path, "Nothing connected to", input);
+			}
+		}
+	}
+}
+
+void AnimationNodeBlendTree::_child_node_changed(const StringName &p_node) {
 	ERR_FAIL_COND(!nodes.has(p_node));
 	nodes[p_node].connections.resize(nodes[p_node].node->get_input_count());
 	emit_signal(SNAME("node_changed"), p_node);
@@ -1889,7 +1879,7 @@ void AnimationNodeBlendTree::_initialize_node_tree() {
 	n.node = output;
 	n.position = Vector2(300, 150);
 	n.connections.resize(1);
-	nodes["output"] = n;
+	nodes[SceneStringName(output)] = n;
 }
 
 AnimationNodeBlendTree::AnimationNodeBlendTree() {

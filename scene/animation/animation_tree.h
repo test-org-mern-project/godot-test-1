@@ -35,6 +35,12 @@
 
 #define HUGE_LENGTH 31540000 // 31540000 seconds mean 1 year... is it too long? It must be longer than any Animation length and Transition xfade time to prevent time inversion for AnimationNodeStateMachine.
 
+#ifdef TOOLS_ENABLED
+#define ENABLE_ACTIVITY_TRACKING true
+#else
+#define ENABLE_ACTIVITY_TRACKING false
+#endif
+
 class AnimationNodeBlendTree;
 class AnimationNodeStartState;
 class AnimationNodeEndState;
@@ -96,6 +102,17 @@ public:
 		}
 	};
 
+	struct InvalidInstance {
+		LocalVector<String> errors;
+
+		struct InputError {
+			int index;
+			String error;
+		};
+
+		LocalVector<InputError> input_errors;
+	};
+
 	// Temporary state for blending process which needs to be started in the AnimationTree, pass through the AnimationNodes, and then return to the AnimationTree.
 	struct ProcessState {
 		AnimationTree *tree = nullptr;
@@ -103,7 +120,7 @@ public:
 		bool track_map_updated = false;
 		bool is_testing = false;
 		bool valid = false;
-		String invalid_reasons;
+		mutable AHashMap<StringName, InvalidInstance> invalid_instances;
 		uint64_t last_pass = 0;
 	};
 
@@ -122,9 +139,10 @@ public:
 
 	friend class AnimationNodeBlendTree;
 
+	virtual void validate_node(const AnimationTree *p_tree, const StringName &p_path) const {}
 	// The time information is passed from upstream to downstream by AnimationMixer::PlaybackInfo::p_playback_info until AnimationNodeAnimation processes it.
 	// Conversely, AnimationNodeAnimation returns the processed result as NodeTimeInfo from downstream to upstream.
-	NodeTimeInfo _blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance &p_other, const StringName &p_subpath, AnimationNode *p_new_parent, AnimationMixer::PlaybackInfo p_playback_info, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false, real_t *r_activity = nullptr);
+	NodeTimeInfo _blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance &p_other, AnimationMixer::PlaybackInfo p_playback_info, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false, real_t *r_activity = nullptr);
 	NodeTimeInfo _pre_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false);
 
 protected:
@@ -132,11 +150,15 @@ protected:
 	StringName current_position = "current_position";
 	StringName current_delta = "current_delta";
 
-	virtual NodeTimeInfo process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false); // To organize time information. Virtualizing for especially AnimationNodeAnimation needs to take "backward" into account.
+	NodeTimeInfo process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false);
+	// Virtualizing for especially AnimationNodeAnimation needs to take "backward" into account.
+	_FORCE_INLINE_ virtual double get_process_delta(AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info) const {
+		return p_playback_info.delta;
+	}
 	virtual NodeTimeInfo _process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false); // Main process.
 
 	void blend_animation(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const StringName &p_animation, AnimationMixer::PlaybackInfo &p_playback_info);
-	NodeTimeInfo blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance *p_other, const StringName &p_subpath, const AnimationMixer::PlaybackInfo &p_playback_info, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false);
+	NodeTimeInfo blend_node(ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationNodeInstance *p_other, const AnimationMixer::PlaybackInfo &p_playback_info, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false);
 	NodeTimeInfo blend_input(ProcessState &p_process_state, AnimationNodeInstance &p_instance, int p_input, const AnimationMixer::PlaybackInfo &p_playback_info, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false);
 
 	// Bind-able methods to expose for compatibility, moreover AnimationMixer::PlaybackInfo is not exposed.
@@ -144,7 +166,8 @@ protected:
 	double blend_node_ex(const StringName &p_sub_path, const Ref<AnimationNode> &p_node, double p_time, bool p_seek, bool p_is_external_seeking, real_t p_blend, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false);
 	double blend_input_ex(int p_input, double p_time, bool p_seek, bool p_is_external_seeking, real_t p_blend, FilterAction p_filter = FILTER_IGNORE, bool p_sync = true, bool p_test_only = false);
 
-	void make_invalid(ProcessState &p_process_state, const String &p_reason);
+	void add_validation_error(const AnimationTree *p_tree, const StringName &p_path, const String &p_error, int p_input_index = -1) const;
+	void make_invalid(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const String &p_reason);
 
 	static void _bind_methods();
 
@@ -166,9 +189,6 @@ public:
 
 	void set_parameter_ex(const StringName &p_name, const Variant &p_value);
 	Variant get_parameter_ex(const StringName &p_name) const;
-
-	void set_node_time_info(AnimationNodeInstance &instance, ProcessState &p_process_state, const NodeTimeInfo &p_node_time_info); // Wrapper of set_parameter().
-	virtual NodeTimeInfo get_node_time_info(AnimationNodeInstance &instance, ProcessState &p_process_state) const; // Wrapper of get_parameter().
 
 	struct ChildNode {
 		StringName name;
@@ -218,7 +238,10 @@ class AnimationRootNode : public AnimationNode {
 	GDCLASS(AnimationRootNode, AnimationNode);
 
 protected:
+	void _add_node(const Ref<AnimationNode> &p_node);
+	void _remove_node(const Ref<AnimationNode> &p_node);
 	virtual void _tree_changed();
+	void _node_updated(const ObjectID &p_oid);
 	virtual void _animation_node_renamed(const ObjectID &p_oid, const String &p_old_name, const String &p_new_name);
 	virtual void _animation_node_removed(const ObjectID &p_oid, const StringName &p_node);
 };
@@ -232,99 +255,164 @@ class AnimationNodeEndState : public AnimationRootNode {
 };
 
 // Per instance data, for a node.
+// These get created/destroyed when the AnimationRootNode is updated, so you cannot use it to store persistent data.
 struct AnimationNodeInstance {
-	AnimationNodeInstance *parent = nullptr;
-	// TODO: Maybe ptr to parent AnimationNodeInstance for faster access???
-	AnimationNode *parent_node = nullptr;
-	// Multiple AnimationNodeInstance's can share the same node btw
-	Ref<AnimationNode> node = Ref<AnimationNode>();
-	Vector<StringName> connections; // TODO: Can we use LocalVector instead?
-	LocalVector<real_t> track_weights;
-	mutable LocalVector<int> filtered_track_indices_cache; // filtered track indices
-	StringName base_path;
-	mutable AHashMap<StringName, AnimationNodeInstance *> children_instances;
-	mutable AHashMap<StringName, int> property_cache;
-	// todo: should be renamed to child_name_to_full_path_cache?
-	mutable AHashMap<StringName, StringName> child_base_cache; // child_name -> child_base
-	mutable AHashMap<StringName, StringName> property_parent_map; // local property name -> full property path
-	mutable AHashMap<StringName, Pair<Variant, bool> *> property_ptrs;
-
 	// This makes it faster to access the most commonly used parameters, since we just index an array instead of doing a hash lookup.
-	// But unfortunately, these are still Variants, which are quite slow
-	// (ideally, get_parameter and set_parameter are removed, and everything is made strongly typed without variant).
-	LocalVector<Pair<Variant, bool> *> parameter_ptrs_by_slot;
-
-	// We can't put the members in here directly, because when AnimationNodeInstances are destroyed they do not persist data.
-	// In an ideal world, we would create a structure like `AnimationNodeInstanceParameters`
-	// It would contain the strongly typed members, and it would be persisted in AnimationTree.
+	// But unfortunately, these are still Variants, which are quite slow,
+	// They are also pointers, which cause a level of indirection.
+	//
+	// In an ideal world, get_parameter and set_parameter are removed, and everything is made strongly typed (without variant).
 	// But that is a ton of work, and this is a good enough optimization for now.
-	uint32_t slot_current_length = static_cast<uint32_t>(-1);
-	uint32_t slot_current_position = static_cast<uint32_t>(-1);
-	uint32_t slot_current_delta = static_cast<uint32_t>(-1);
+	LocalVector<Variant *> parameter_ptrs_by_slot;
 
-	_FORCE_INLINE_ void set_parameter(const StringName &p_name, const Variant &p_value, const bool p_test_only) {
+	mutable LocalVector<AnimationNodeInstance *> connection_instances; // AnimationNodeInstance* | nullptr
+	mutable LocalVector<real_t> track_weights;
+	mutable LocalVector<int> filtered_track_indices_cache;
+	mutable AHashMap<StringName, AnimationNodeInstance *> child_instances; // Child Name -> AnimationNodeInstance*
+
+	// Multiple AnimationNodeInstances can share the same resource btw.
+	Ref<AnimationNode> resource;
+
+	// TODO: these fields are like only used during initialization, or editor, or already slow paths. Consider moving them out of this struct.
+	//AnimationNodeInstance *parent = nullptr;
+	StringName path; // e.g. "parameters/node_name/sub_node_name/"
+
+	mutable AHashMap<StringName, Variant *> property_ptrs;
+
+#if ENABLE_ACTIVITY_TRACKING
+	struct Activity {
+		uint64_t last_pass = 0;
+		real_t activity = 0.0;
+	};
+
+	LocalVector<Activity> input_activity;
+#endif
+
+	// Cache for AnimationNodeAnimation
+	Ref<Animation> cached_animation;
+	uint32_t cached_animation_version = 0;
+
+	// Macro to define all slots.
+	// slot index, enum name, member name, variant type, native type
+	// you can reuse slot index for different nodes if they don't overlap.
+	// Just make sure you update SLOT_MAX accordingly.
+#define ANIM_SLOT_LIST(X)                                                              \
+	/* Core parameters. */                                                             \
+	X(0, CURRENT_LENGTH, current_length, Variant::FLOAT, double)                       \
+	X(1, CURRENT_POSITION, current_position, Variant::FLOAT, double)                   \
+	X(2, CURRENT_DELTA, current_delta, Variant::FLOAT, double)                         \
+	/* AnimationNodeTimeScale. */                                                      \
+	X(3, TIME_SCALE, scale, Variant::FLOAT, double)                                    \
+	/* AnimationNodeTimeSeek. */                                                       \
+	X(3, SEEK_POS_REQUEST, seek_pos_request, Variant::FLOAT, double)                   \
+	/* AnimationNodeAdd2, AnimationNodeAdd3. */                                        \
+	X(3, ADD_AMOUNT, add_amount, Variant::FLOAT, double)                               \
+	/* AnimationNodeBlend2, AnimationNodeBlend3. */                                    \
+	X(3, BLEND_AMOUNT, blend_amount, Variant::FLOAT, double)                           \
+	/* AnimationNodeSub2. */                                                           \
+	X(3, SUB_AMOUNT, sub_amount, Variant::FLOAT, double)                               \
+	/* AnimationNodeOneShot. */                                                        \
+	X(3, ONESHOT_TIME_TO_RESTART, time_to_restart, Variant::FLOAT, double)             \
+	X(4, ONESHOT_FADE_IN_REMAINING, fade_in_remaining, Variant::FLOAT, double)         \
+	X(5, ONESHOT_FADE_OUT_REMAINING, fade_out_remaining, Variant::FLOAT, double)       \
+	X(6, ONESHOT_ACTIVE, active, Variant::BOOL, bool)                                  \
+	X(7, ONESHOT_INTERNAL_ACTIVE, internal_active, Variant::BOOL, bool)                \
+	X(8, ONESHOT_REQUEST, request, Variant::INT, int)                                  \
+	/* AnimationNodeAnimation */                                                       \
+	X(3, ANIMATION_BACKWARD, backward, Variant::BOOL, bool)                            \
+	/* AnimationNodeTransition TODO: Make ref & */                                     \
+	X(3, TRANSITION_REQUEST, transition_request, Variant::STRING, String)              \
+	X(4, CURRENT_INDEX, current_index, Variant::INT, int)                              \
+	X(5, PREV_INDEX, prev_index, Variant::INT, int)                                    \
+	X(6, PREV_XFADING, prev_xfading, Variant::FLOAT, double)                           \
+	X(7, CURRENT_STATE, current_state, Variant::STRING, String)                        \
+	/* AnimationNodeBlendSpace1D and AnimationNodeBlendSpace2D,                        \
+	We currently cannot do blend_position, due to type same name but different type */ \
+	X(3, CLOSEST, closest, Variant::INT, int)
+
+	enum Slot : uint8_t {
+#define SLOT_ENUM(index, e, _member, _variant_type, _native_type) SLOT_##e = index,
+		ANIM_SLOT_LIST(SLOT_ENUM)
+#undef SLOT_ENUM
+				SLOT_MAX = 9
+	};
+
+	void maybe_bind_slot_property(const StringName &p_name, Variant *p_property) {
+#define HANDLE_MAYBE_BIND_SLOT_PARAMETER(_index, slot, name, _variant_type, _native_type) \
+	if (p_name == SNAME(#name)) {                                                         \
+		parameter_ptrs_by_slot[SLOT_##slot] = p_property;                                 \
+		return;                                                                           \
+	}
+		ANIM_SLOT_LIST(HANDLE_MAYBE_BIND_SLOT_PARAMETER)
+#undef HANDLE_MAYBE_BIND_SLOT_PARAMETER
+	}
+
+#define DEFINE_SET_PARAMETER_METHOD(_index, e, member, _variant_type, native_type)            \
+	_FORCE_INLINE_ void set_parameter_##member(const native_type p_value, bool p_test_only) { \
+		if (p_test_only) {                                                                    \
+			return;                                                                           \
+		}                                                                                     \
+		Variant &prop = *parameter_ptrs_by_slot[SLOT_##e];                                    \
+		prop = p_value;                                                                       \
+	}
+	ANIM_SLOT_LIST(DEFINE_SET_PARAMETER_METHOD)
+#undef DEFINE_SET_PARAMETER_METHOD
+
+#define DEFINE_GET_PARAMETER_METHOD(_index, e, member, _variant_type, native_type) \
+	_FORCE_INLINE_ native_type get_parameter_##member() const {                    \
+		return *parameter_ptrs_by_slot[SLOT_##e];                                  \
+	}
+	ANIM_SLOT_LIST(DEFINE_GET_PARAMETER_METHOD)
+#undef DEFINE_GET_PARAMETER_METHOD
+
+	_FORCE_INLINE_ void set_parameter(const StringName &p_name, const Variant &p_value, bool p_test_only) {
 		if (p_test_only) {
 			return;
 		}
 
-		if (p_name == SNAME("current_length")) {
-			ERR_FAIL_COND(p_value.get_type() != Variant::FLOAT);
-			Pair<Variant, bool> *prop = parameter_ptrs_by_slot[slot_current_length];
-			prop->first = p_value;
-			return;
-		}
-		if (p_name == SNAME("current_position")) {
-			ERR_FAIL_COND(p_value.get_type() != Variant::FLOAT);
-			Pair<Variant, bool> *prop = parameter_ptrs_by_slot[slot_current_position];
-			prop->first = p_value;
-			return;
-		}
-		if (p_name == SNAME("current_delta")) {
-			ERR_FAIL_COND(p_value.get_type() != Variant::FLOAT);
-			Pair<Variant, bool> *prop = parameter_ptrs_by_slot[slot_current_delta];
-			prop->first = p_value;
-			return;
-		}
+#define HANDLE_SET_SLOT_PARAMETER(_index, slot, name, variant_type, _native_type) \
+	if (p_name == SNAME(#name)) {                                                 \
+		ERR_FAIL_COND(p_value.get_type() != Variant::variant_type);               \
+		Variant &prop = *parameter_ptrs_by_slot[SLOT_##slot];                     \
+		prop = p_value;                                                           \
+		return;                                                                   \
+	}
+		ANIM_SLOT_LIST(HANDLE_SET_SLOT_PARAMETER)
+#undef HANDLE_SET_SLOT_PARAMETER
 
-		Pair<Variant, bool> **p = property_ptrs.getptr(p_name);
+		Variant **p = property_ptrs.getptr(p_name);
 		ERR_FAIL_NULL(p);
-		Pair<Variant, bool> &prop = **p;
+		Variant &prop = **p;
 
 		// Only copy variant if needed.
-		if (Animation::needs_type_cast(prop.first, p_value)) {
+		if (Animation::needs_type_cast(prop, p_value)) {
 			Variant value = p_value;
-			if (Animation::validate_type_match(prop.first, value)) {
-				prop.first = value;
+			if (Animation::validate_type_match(prop, value)) {
+				prop = value;
 			}
 		} else {
-			prop.first = p_value;
+			prop = p_value;
 		}
 	}
 
 	_FORCE_INLINE_ Variant &get_parameter(const StringName &p_name) {
 		static Variant dummy = Variant();
 
-		if (p_name == SNAME("current_length")) {
-			Pair<Variant, bool> *prop = parameter_ptrs_by_slot[slot_current_length];
-			return prop->first;
-		}
-		if (p_name == SNAME("current_position")) {
-			Pair<Variant, bool> *prop = parameter_ptrs_by_slot[slot_current_position];
-			return prop->first;
-		}
-		if (p_name == SNAME("current_delta")) {
-			Pair<Variant, bool> *prop = parameter_ptrs_by_slot[slot_current_delta];
-			return prop->first;
-		}
+#define HANDLE_GET_SLOT_PARAMETER(_index, slot, name, _variant_type, _native_type) \
+	if (p_name == SNAME(#name)) {                                                  \
+		return *parameter_ptrs_by_slot[SLOT_##slot];                               \
+	}
+		ANIM_SLOT_LIST(HANDLE_GET_SLOT_PARAMETER)
+#undef HANDLE_GET_SLOT_PARAMETER
 
-		Pair<Variant, bool> **p = property_ptrs.getptr(p_name);
+		Variant **p = property_ptrs.getptr(p_name);
 		ERR_FAIL_NULL_V(p, dummy);
-		Pair<Variant, bool> &prop = **p;
-		return prop.first;
+		Variant &prop = **p;
+		return prop;
 	}
 
 	_FORCE_INLINE_ AnimationNodeInstance *get_child_instance_by_path_or_null(const StringName &p_path) {
-		AnimationNodeInstance **instance_ptr = children_instances.getptr(p_path);
+		AnimationNodeInstance **instance_ptr = child_instances.getptr(p_path);
 		if (!instance_ptr) {
 			return nullptr;
 		}
@@ -333,10 +421,10 @@ struct AnimationNodeInstance {
 	}
 
 	_FORCE_INLINE_ AnimationNodeInstance &get_child_instance_by_path(const StringName &p_path) {
-		AnimationNodeInstance **instance_ptr = children_instances.getptr(p_path);
-		CRASH_COND_MSG(!instance_ptr, "No child instance found for path: \"" + String(p_path) + "\"");
+		AnimationNodeInstance **instance_ptr = child_instances.getptr(p_path);
+		CRASH_COND_MSG(!instance_ptr, "No child instance found for path: \"" + String(p_path) + "\".");
 		AnimationNodeInstance *instance = *instance_ptr;
-		CRASH_COND_MSG(!instance, "Child instance pointer is null for path : \"" + String(p_path) + "\"");
+		CRASH_COND_MSG(!instance, "Child instance pointer is null for path: \"" + String(p_path) + "\".");
 		return *instance;
 	}
 };
@@ -365,28 +453,25 @@ private:
 
 	friend class AnimationNode;
 
-	StringName current_edited_node_path = StringName();
 	mutable LocalVector<PropertyInfo> properties;
 	mutable AHashMap<StringName, Pair<Variant, bool>> property_map; // Property value and read-only flag.
-	//mutable AHashMap<ObjectID, AnimationNodeInstance> instance_map;
 	mutable AHashMap<StringName, AnimationNodeInstance> instance_map;
 	mutable AHashMap<ObjectID, HashSet<StringName>> instance_paths;
 
 	mutable bool properties_dirty = true;
+	mutable bool validation_dirty = true;
+	mutable bool validation_successful = false;
 
 	void _update_properties() const;
+	void _validate_animation_graph(const StringName &p_path, const Ref<AnimationNode> &p_node) const;
+	void _update_connections();
+	void _add_validation_error(const StringName &p_path, const String &p_error, int p_input_index = -1) const;
 	void _update_properties_for_node(const StringName &p_base_path, const Ref<AnimationNode> &p_node) const;
 
 	void _tree_changed();
+	void _node_updated(const ObjectID &p_oid);
 	void _animation_node_renamed(const ObjectID &p_oid, const String &p_old_name, const String &p_new_name);
 	void _animation_node_removed(const ObjectID &p_oid, const StringName &p_node);
-
-	struct Activity {
-		uint64_t last_pass = 0;
-		real_t activity = 0.0;
-	};
-	mutable AHashMap<StringName, LocalVector<Activity>> input_activity_map;
-	mutable AHashMap<StringName, int> input_activity_map_get;
 
 	NodePath animation_player;
 
@@ -417,35 +502,35 @@ private:
 #endif // DISABLE_DEPRECATED
 
 public:
-	void set_edited_node_path(const ObjectID &p_oid, const StringName &p_path) {
-		current_edited_node_path = p_path;
-	}
-
-	AnimationNodeInstance *get_first_node_instance_or_null(const ObjectID p_id, const ObjectID p_prefer_parent) {
-		const HashSet<StringName> *paths = instance_paths.getptr(p_id);
-		if (!paths || paths->size() == 0) {
-			return nullptr;
-		}
-
-		AnimationNodeInstance *instance = nullptr;
-		for (const StringName &path : *paths) {
-			instance = instance_map.getptr(path);
-			if (!instance) {
-				continue;
-			}
-			if (instance->parent && instance->parent->node->get_instance_id() == p_prefer_parent) {
-				break; // Prefer parent match.
-			}
-		}
-
-		return instance;
-	}
-
 	AnimationNodeInstance &get_node_instance_by_path(const StringName &p_path) {
 		AnimationNodeInstance *instance = instance_map.getptr(p_path);
-		CRASH_COND_MSG(instance == nullptr, "No instance found for path %s" + String(p_path));
+		CRASH_COND_MSG(instance == nullptr, vformat(R"(No instance found for path "%s".)", String(p_path)));
 		return *instance;
 	}
+
+	AnimationNodeInstance *get_node_instance_by_path_or_null(const StringName &p_path) const {
+		return instance_map.getptr(p_path);
+	}
+
+#if TOOLS_ENABLED
+	// Used in situations where instance_map is not built.
+	// Intended for the editor, because its very slow.
+	Ref<AnimationNode> get_animation_node_by_path(const StringName &p_path) const {
+		Ref<AnimationNode> current = root_animation_node;
+
+		int name_count = String(p_path).substr(0, String(p_path).length() - 1).count("/");
+		for (int i = 0; i < name_count; i++) {
+			if (current.is_null()) {
+				return Ref<AnimationNode>();
+			}
+
+			StringName child_name = StringName(String(p_path).get_slice("/", i + 1));
+			current = current->get_child_by_name(child_name);
+		}
+
+		return current;
+	}
+#endif
 
 	void set_animation_player(const NodePath &p_path);
 	NodePath get_animation_player() const;
@@ -459,7 +544,7 @@ public:
 	PackedStringArray get_configuration_warnings() const override;
 
 	bool is_state_invalid() const;
-	String get_invalid_state_reason() const;
+	const AHashMap<StringName, AnimationNode::InvalidInstance> &get_invalid_instances() const;
 
 	real_t get_connection_activity(const StringName &p_path, int p_connection) const;
 

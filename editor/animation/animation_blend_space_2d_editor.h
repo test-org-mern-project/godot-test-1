@@ -82,7 +82,7 @@ class AnimationNodeBlendSpace2DEditor : public AnimationTreeNodeEditorPlugin {
 	Control *blend_space_draw = nullptr;
 
 	PanelContainer *error_panel = nullptr;
-	Label *error_label = nullptr;
+	RichTextLabel *error_label = nullptr;
 
 	bool updating;
 

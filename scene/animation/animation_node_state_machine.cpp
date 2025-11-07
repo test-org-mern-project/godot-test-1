@@ -824,7 +824,7 @@ AnimationNode::NodeTimeInfo AnimationNodeStateMachinePlayback::_process(Animatio
 		pi.is_external_seeking = false;
 		pi.weight = 0;
 		AnimationNodeInstance *other_instance = p_instance.get_child_instance_by_path_or_null(current);
-		current_nti = p_state_machine->blend_node(p_process_state, p_instance, other_instance, current, pi, AnimationNode::FILTER_IGNORE, true, true);
+		current_nti = p_state_machine->blend_node(p_process_state, p_instance, other_instance, pi, AnimationNode::FILTER_IGNORE, true, true);
 		// Don't process first node if not necessary, instead process next node.
 		_transition_to_next_recursive(p_process_state, p_instance, tree, p_state_machine, p_delta, p_test_only);
 	}
@@ -875,7 +875,7 @@ AnimationNode::NodeTimeInfo AnimationNodeStateMachinePlayback::_process(Animatio
 		pi.seeked = true;
 	}
 	AnimationNodeInstance *other_instance = p_instance.get_child_instance_by_path_or_null(current);
-	current_nti = p_state_machine->blend_node(p_process_state, p_instance, other_instance, current, pi, AnimationNode::FILTER_IGNORE, true, p_test_only); // Blend values must be more than CMP_EPSILON to process discrete keys in edge.
+	current_nti = p_state_machine->blend_node(p_process_state, p_instance, other_instance, pi, AnimationNode::FILTER_IGNORE, true, p_test_only); // Blend values must be more than CMP_EPSILON to process discrete keys in edge.
 
 	// Cross-fade process.
 	if (fading_from != StringName()) {
@@ -895,7 +895,7 @@ AnimationNode::NodeTimeInfo AnimationNodeStateMachinePlayback::_process(Animatio
 			pi.seeked = true;
 		}
 		AnimationNodeInstance *fading_from_instance = p_instance.get_child_instance_by_path_or_null(fading_from);
-		fadeing_from_nti = p_state_machine->blend_node(p_process_state, p_instance, fading_from_instance, fading_from, pi, AnimationNode::FILTER_IGNORE, true, p_test_only); // Blend values must be more than CMP_EPSILON to process discrete keys in edge.
+		fadeing_from_nti = p_state_machine->blend_node(p_process_state, p_instance, fading_from_instance, pi, AnimationNode::FILTER_IGNORE, true, p_test_only); // Blend values must be more than CMP_EPSILON to process discrete keys in edge.
 
 		if (Animation::is_greater_or_equal_approx(fading_pos, fading_time)) {
 			// Finish fading.
@@ -958,7 +958,7 @@ bool AnimationNodeStateMachinePlayback::_transition_to_next_recursive(AnimationN
 				pi.is_external_seeking = false;
 				pi.weight = 0;
 				AnimationNodeInstance *other_instance = p_instance.get_child_instance_by_path_or_null(current);
-				p_state_machine->blend_node(p_process_state, p_instance, other_instance, current, pi, AnimationNode::FILTER_IGNORE, true, p_test_only);
+				p_state_machine->blend_node(p_process_state, p_instance, other_instance, pi, AnimationNode::FILTER_IGNORE, true, p_test_only);
 			}
 			_clear_fading(p_process_state, p_state_machine, current);
 			fading_time = 0;
@@ -989,7 +989,7 @@ bool AnimationNodeStateMachinePlayback::_transition_to_next_recursive(AnimationN
 			pi.seeked = true;
 			pi.is_external_seeking = false;
 			pi.weight = 0;
-			p_state_machine->blend_node(p_process_state, p_instance, other_instance, current, pi, AnimationNode::FILTER_IGNORE, true, p_test_only);
+			p_state_machine->blend_node(p_process_state, p_instance, other_instance, pi, AnimationNode::FILTER_IGNORE, true, p_test_only);
 		}
 
 		// Just get length to find next recursive.
@@ -997,7 +997,7 @@ bool AnimationNodeStateMachinePlayback::_transition_to_next_recursive(AnimationN
 		pi.is_external_seeking = false;
 		pi.weight = 0;
 		pi.seeked = next.is_reset;
-		current_nti = p_state_machine->blend_node(p_process_state, p_instance, other_instance, current, pi, AnimationNode::FILTER_IGNORE, true, true); // Just retrieve remain length, don't process.
+		current_nti = p_state_machine->blend_node(p_process_state, p_instance, other_instance, pi, AnimationNode::FILTER_IGNORE, true, true); // Just retrieve remain length, don't process.
 
 		// Fading must be processed.
 		if (fading_time) {
@@ -1128,7 +1128,7 @@ bool AnimationNodeStateMachinePlayback::_check_advance_condition(AnimationNode::
 
 	StringName advance_condition_name = transition->get_advance_condition_name();
 
-	ERR_FAIL_COND_V(p_instance.node != state_machine.ptr(), false);
+	ERR_FAIL_COND_V(p_instance.resource != state_machine, false);
 
 	if (advance_condition_name != StringName() && !bool(p_instance.get_parameter(advance_condition_name))) {
 		return false;
@@ -1297,12 +1297,9 @@ void AnimationNodeStateMachine::add_node(const StringName &p_name, Ref<Animation
 
 	states[p_name] = state_new;
 
+	_add_node(p_node);
 	emit_changed();
-	emit_signal(SNAME("tree_changed"));
-
-	p_node->connect("tree_changed", callable_mp(this, &AnimationNodeStateMachine::_tree_changed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect("animation_node_renamed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_renamed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect("animation_node_removed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_removed), CONNECT_REFERENCE_COUNTED);
+	_tree_changed();
 }
 
 void AnimationNodeStateMachine::replace_node(const StringName &p_name, Ref<AnimationNode> p_node) {
@@ -1313,26 +1310,21 @@ void AnimationNodeStateMachine::replace_node(const StringName &p_name, Ref<Anima
 	{
 		Ref<AnimationNode> node = states[p_name].node;
 		if (node.is_valid()) {
-			node->disconnect("tree_changed", callable_mp(this, &AnimationNodeStateMachine::_tree_changed));
-			node->disconnect("animation_node_renamed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_renamed));
-			node->disconnect("animation_node_removed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_removed));
+			_remove_node(node);
 		}
 	}
 
 	states[p_name].node = p_node;
 
+	_add_node(p_node);
 	emit_changed();
-	emit_signal(SNAME("tree_changed"));
-
-	p_node->connect("tree_changed", callable_mp(this, &AnimationNodeStateMachine::_tree_changed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect("animation_node_renamed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_renamed), CONNECT_REFERENCE_COUNTED);
-	p_node->connect("animation_node_removed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_removed), CONNECT_REFERENCE_COUNTED);
+	_tree_changed();
 }
 
 void AnimationNodeStateMachine::set_state_machine_type(StateMachineType p_state_machine_type) {
 	state_machine_type = p_state_machine_type;
 	emit_changed();
-	emit_signal(SNAME("tree_changed"));
+	_tree_changed();
 	notify_property_list_changed();
 }
 
@@ -1419,9 +1411,7 @@ void AnimationNodeStateMachine::remove_node(const StringName &p_name) {
 	{
 		Ref<AnimationNode> node = states[p_name].node;
 		ERR_FAIL_COND(node.is_null());
-		node->disconnect("tree_changed", callable_mp(this, &AnimationNodeStateMachine::_tree_changed));
-		node->disconnect("animation_node_renamed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_renamed));
-		node->disconnect("animation_node_removed", callable_mp(this, &AnimationNodeStateMachine::_animation_node_removed));
+		_remove_node(node);
 	}
 
 	states.erase(p_name);
@@ -1646,7 +1636,7 @@ AnimationNode::NodeTimeInfo AnimationNodeStateMachine::_process(ProcessState &p_
 	Ref<AnimationNodeStateMachinePlayback> playback_new = p_instance.get_parameter(playback);
 	ERR_FAIL_COND_V(playback_new.is_null(), AnimationNode::NodeTimeInfo());
 
-	playback_new->_set_base_path(p_instance.base_path);
+	playback_new->_set_base_path(p_instance.path);
 	playback_new->_set_grouped(state_machine_type == STATE_MACHINE_TYPE_GROUPED);
 	if (p_test_only) {
 		playback_new = playback_new->duplicate(); // Don't process original when testing.
@@ -1785,7 +1775,7 @@ void AnimationNodeStateMachine::reset_state() {
 	states[SceneStringName(End)] = end;
 
 	emit_changed();
-	emit_signal(SNAME("tree_changed"));
+	_tree_changed();
 }
 
 void AnimationNodeStateMachine::set_node_position(const StringName &p_name, const Vector2 &p_position) {

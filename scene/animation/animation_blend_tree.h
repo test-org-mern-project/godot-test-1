@@ -39,6 +39,7 @@ class AnimationNodeAnimation : public AnimationRootNode {
 	StringName backward = "backward"; // Only used by pingpong animation.
 
 	StringName animation;
+	mutable uint32_t animation_version = 1;
 
 	bool advance_on_start = false;
 
@@ -57,15 +58,17 @@ public:
 		PLAY_MODE_BACKWARD
 	};
 
+	void validate_node(const AnimationTree *p_tree, const StringName &p_path) const override;
+
 	void get_parameter_list(LocalVector<PropertyInfo> *r_list) const override;
 	virtual Variant get_parameter_default_value(const StringName &p_parameter) const override;
 
-	virtual NodeTimeInfo get_node_time_info(AnimationNodeInstance &instance, ProcessState &p_process_state) const override; // Wrapper of get_parameter().
-
-	static Vector<String> (*get_editable_animation_list)();
+	static LocalVector<StringName> (*get_editable_animation_list)();
 
 	virtual String get_caption() const override;
-	virtual NodeTimeInfo process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false) override;
+	_FORCE_INLINE_ virtual double get_process_delta(AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info) const override final {
+		return (p_instance.get_parameter_backward() ? -p_playback_info.delta : p_playback_info.delta);
+	}
 	virtual NodeTimeInfo _process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false) override;
 
 	void set_animation(const StringName &p_name);
@@ -103,6 +106,8 @@ protected:
 
 private:
 	PlayMode play_mode = PLAY_MODE_FORWARD;
+
+	void _update_animation_cache(AnimationTree *p_tree, AnimationNodeInstance &p_instance) const;
 };
 
 VARIANT_ENUM_CAST(AnimationNodeAnimation::PlayMode)
@@ -407,14 +412,14 @@ class AnimationNodeBlendTree : public AnimationRootNode {
 	struct Node {
 		Ref<AnimationNode> node;
 		Vector2 position;
-		Vector<StringName> connections;
+		LocalVector<StringName> connections;
 	};
 
 	AHashMap<StringName, Node> nodes;
 
 	Vector2 graph_offset;
 
-	void _node_changed(const StringName &p_node);
+	void _child_node_changed(const StringName &p_node);
 
 	void _initialize_node_tree();
 
@@ -441,14 +446,14 @@ public:
 		//no need to check for cycles due to tree topology
 	};
 
+	void validate_node(const AnimationTree *p_tree, const StringName &p_path) const override;
+
 	void add_node(const StringName &p_name, const Ref<AnimationNode> &p_node, const Vector2 &p_position = Vector2());
 	Ref<AnimationNode> get_node(const StringName &p_name) const;
-	const Ref<AnimationNode> &get_node_or_null(const StringName &p_name) const;
 	void remove_node(const StringName &p_name);
 	void rename_node(const StringName &p_name, const StringName &p_new_name);
 	bool has_node(const StringName &p_name) const;
-	const StringName &get_node_name(const AnimationNode &p_node) const;
-	Vector<StringName> get_node_connection_array(const StringName &p_name) const;
+	const LocalVector<StringName> *get_node_connection_array(const StringName &p_name) const;
 
 	void set_node_position(const StringName &p_node, const Vector2 &p_position);
 	Vector2 get_node_position(const StringName &p_node) const;
@@ -465,7 +470,7 @@ public:
 	};
 
 	ConnectionError can_connect_node(const StringName &p_input_node, int p_input_index, const StringName &p_output_node) const;
-	void get_node_connections(List<NodeConnection> *r_connections) const;
+	void get_node_connections(LocalVector<NodeConnection> *r_connections) const;
 
 	virtual String get_caption() const override;
 	virtual NodeTimeInfo _process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only = false) override;

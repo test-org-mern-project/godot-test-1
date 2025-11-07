@@ -883,9 +883,7 @@ Tween::EaseType AnimationPlayer::get_auto_capture_ease_type() const {
 void AnimationPlayer::get_argument_options(const StringName &p_function, int p_idx, List<String> *r_options) const {
 	const String pf = p_function;
 	if (p_idx == 0 && (pf == "play" || pf == "play_backwards" || pf == "has_animation" || pf == "queue")) {
-		LocalVector<StringName> al;
-		get_animation_list(&al);
-		for (const StringName &name : al) {
+		for (const StringName &name : get_sorted_animation_list()) {
 			r_options->push_back(String(name).quote());
 		}
 	}

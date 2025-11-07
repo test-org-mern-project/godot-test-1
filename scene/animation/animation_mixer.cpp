@@ -147,8 +147,6 @@ void AnimationMixer::_animation_set_cache_update() {
 				ad.animation_library = lib.name;
 				ad.name = key;
 				ad.last_update = animation_set_update_pass;
-				//todo: possible issue here, not using key, but instead ad.name?
-				//animation_set.insert(ad.name, ad);
 				cache_valid = false; // No need to delete the cache, but it must be updated to add track caches.
 			} else {
 				if (ad.last_update != animation_set_update_pass) {
@@ -385,22 +383,17 @@ void AnimationMixer::rename_animation_library(const StringName &p_name, const St
 	notify_property_list_changed();
 }
 
-void AnimationMixer::get_animation_list(LocalVector<StringName> *p_animations, const bool p_sorted) const {
-	// Sorting is wasteful (both on sorting, and converting to and from String and to StringName).
-	if (p_sorted) {
-		LocalVector<String> anims;
-		for (const KeyValue<StringName, AnimationData> &E : animation_set) {
-			anims.push_back(E.key);
-		}
-		anims.sort();
+LocalVector<StringName> AnimationMixer::get_sorted_animation_list() const {
+	LocalVector<StringName> animations;
+	get_animation_list(&animations);
+	animations.sort_custom<StringName::AlphCompare>();
+	return animations;
+}
 
-		for (const String &E : anims) {
-			p_animations->push_back(E);
-		}
-	} else {
-		for (const KeyValue<StringName, AnimationData> &E : animation_set) {
-			p_animations->push_back(E.key);
-		}
+void AnimationMixer::get_animation_list(LocalVector<StringName> *p_animations) const {
+	p_animations->reserve(p_animations->size() + animation_set.size());
+	for (const KeyValue<StringName, AnimationData> &E : animation_set) {
+		p_animations->push_back(E.key);
 	}
 }
 
@@ -657,7 +650,7 @@ bool AnimationMixer::_update_caches() {
 	root_motion_cache.scale = Vector3(1, 1, 1);
 
 	LocalVector<StringName> sname_list;
-	get_animation_list(&sname_list, false);
+	get_animation_list(&sname_list);
 
 	bool check_path = GLOBAL_GET_CACHED(bool, "animation/warnings/check_invalid_track_paths");
 	bool check_angle_interpolation = GLOBAL_GET_CACHED(bool, "animation/warnings/check_angle_interpolation_type_conflicting");
@@ -1237,11 +1230,13 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 #ifndef _3D_DISABLED
 		bool calc_root = !seeked || is_external_seeking;
 #endif // _3D_DISABLED
-		ERR_CONTINUE_EDMSG(!animation_track_num_to_track_cache.has(a), "No animation in cache.");
-		LocalVector<TrackCache *> &track_num_to_track_cache = animation_track_num_to_track_cache[a];
+		LocalVector<TrackCache *> *t_cache = animation_track_num_to_track_cache.getptr(a);
+		ERR_CONTINUE_EDMSG(!t_cache, "No animation in cache.");
+		LocalVector<TrackCache *> &track_num_to_track_cache = *t_cache;
+
 		const LocalVector<Animation::Track *> &tracks = a->get_tracks();
 		Animation::Track *const *tracks_ptr = tracks.ptr();
-		real_t a_length = a->get_length();
+		double a_length = a->get_length();
 		int count = tracks.size();
 		for (int i = 0; i < count; i++) {
 			const Animation::Track *animation_track = tracks_ptr[i];
@@ -1272,13 +1267,16 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 			}
 			Animation::TrackType ttype = animation_track->type;
 			track->root_motion = root_motion_track == animation_track->path;
+			if (Math::is_zero_approx(blend) && ttype != Animation::TYPE_AUDIO) {
+				continue; // Nothing to blend.
+			}
 			switch (ttype) {
 				case Animation::TYPE_POSITION_3D: {
 #ifndef _3D_DISABLED
-					if (Math::is_zero_approx(blend)) {
-						continue; // Nothing to blend.
-					}
 					TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
+					if (seeked) {
+						t->reset_cursors();
+					}
 					if (track->root_motion && calc_root) {
 						int rot_track = -1;
 						if (root_motion_local) {
@@ -1323,46 +1321,50 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 							Quaternion rot;
 							if (!backward) {
 								if (Animation::is_greater_approx(prev_time, time)) {
-									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0]);
+									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0], backward, &t->position_cursor);
 									if (err != OK) {
 										continue;
 									}
 									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
-									a->try_position_track_interpolate(i, end, &loc[1]);
+									a->try_position_track_interpolate(i, end, &loc[1], backward, &t->position_cursor);
 									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
 
-									a->try_rotation_track_interpolate(rot_track, end, &rot);
+									a->try_rotation_track_interpolate(rot_track, end, &rot, backward, &t->rotation_cursor);
 									rot = post_process_key_value(a, rot_track, rot, t->object_id, t->bone_idx);
 
 									root_motion_cache.loc += rot.xform_inv(loc[1] - loc[0]) * blend;
 									prev_time = start;
+									t->position_cursor.reset();
+									t->rotation_cursor.reset();
 								}
 							} else {
 								if (Animation::is_less_approx(prev_time, time)) {
-									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0]);
+									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0], backward, &t->position_cursor);
 									if (err != OK) {
 										continue;
 									}
 									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
-									a->try_position_track_interpolate(i, start, &loc[1]);
+									a->try_position_track_interpolate(i, start, &loc[1], backward, &t->position_cursor);
 									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
 
-									a->try_rotation_track_interpolate(rot_track, start, &rot);
+									a->try_rotation_track_interpolate(rot_track, start, &rot, backward, &t->rotation_cursor);
 									rot = post_process_key_value(a, rot_track, rot, t->object_id, t->bone_idx);
 
 									root_motion_cache.loc += rot.xform_inv(loc[1] - loc[0]) * blend;
 									prev_time = end;
+									t->position_cursor.reset();
+									t->rotation_cursor.reset();
 								}
 							}
-							Error err = a->try_position_track_interpolate(i, prev_time, &loc[0]);
+							Error err = a->try_position_track_interpolate(i, prev_time, &loc[0], backward, &t->position_cursor);
 							if (err != OK) {
 								continue;
 							}
 							loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
-							a->try_position_track_interpolate(i, time, &loc[1]);
+							a->try_position_track_interpolate(i, time, &loc[1], backward, &t->position_cursor);
 							loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
 
-							a->try_rotation_track_interpolate(rot_track, time, &rot);
+							a->try_rotation_track_interpolate(rot_track, time, &rot, backward, &t->rotation_cursor);
 							rot = post_process_key_value(a, rot_track, rot, t->object_id, t->bone_idx);
 
 							root_motion_cache.loc += rot.xform_inv(loc[1] - loc[0]) * blend;
@@ -1371,35 +1373,39 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 							Vector3 loc[2];
 							if (!backward) {
 								if (Animation::is_greater_approx(prev_time, time)) {
-									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0]);
+									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0], backward, &t->position_cursor);
 									if (err != OK) {
 										continue;
 									}
 									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
-									a->try_position_track_interpolate(i, end, &loc[1]);
+									a->try_position_track_interpolate(i, end, &loc[1], backward, &t->position_cursor);
 									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
 									root_motion_cache.loc += (loc[1] - loc[0]) * blend;
 									prev_time = start;
+									t->position_cursor.reset();
+									t->rotation_cursor.reset();
 								}
 							} else {
 								if (Animation::is_less_approx(prev_time, time)) {
-									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0]);
+									Error err = a->try_position_track_interpolate(i, prev_time, &loc[0], backward, &t->position_cursor);
 									if (err != OK) {
 										continue;
 									}
 									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
-									a->try_position_track_interpolate(i, start, &loc[1]);
+									a->try_position_track_interpolate(i, start, &loc[1], backward, &t->position_cursor);
 									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
 									root_motion_cache.loc += (loc[1] - loc[0]) * blend;
 									prev_time = end;
+									t->position_cursor.reset();
+									t->rotation_cursor.reset();
 								}
 							}
-							Error err = a->try_position_track_interpolate(i, prev_time, &loc[0]);
+							Error err = a->try_position_track_interpolate(i, prev_time, &loc[0], backward, &t->position_cursor);
 							if (err != OK) {
 								continue;
 							}
 							loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
-							a->try_position_track_interpolate(i, time, &loc[1]);
+							a->try_position_track_interpolate(i, time, &loc[1], backward, &t->position_cursor);
 							loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
 							root_motion_cache.loc += (loc[1] - loc[0]) * blend;
 							prev_time = !backward ? start : end;
@@ -1407,7 +1413,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 					}
 					{
 						Vector3 loc;
-						Error err = a->try_position_track_interpolate(i, time, &loc);
+						Error err = a->try_position_track_interpolate(i, time, &loc, backward, &t->position_cursor);
 						if (err != OK) {
 							continue;
 						}
@@ -1418,9 +1424,6 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 				} break;
 				case Animation::TYPE_ROTATION_3D: {
 #ifndef _3D_DISABLED
-					if (Math::is_zero_approx(blend)) {
-						continue; // Nothing to blend.
-					}
 					TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
 					if (track->root_motion && calc_root) {
 						double prev_time = time - delta;
@@ -1460,42 +1463,44 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						Quaternion rot[2];
 						if (!backward) {
 							if (Animation::is_greater_approx(prev_time, time)) {
-								Error err = a->try_rotation_track_interpolate(i, prev_time, &rot[0]);
+								Error err = a->try_rotation_track_interpolate(i, prev_time, &rot[0], backward, &t->rotation_cursor);
 								if (err != OK) {
 									continue;
 								}
 								rot[0] = post_process_key_value(a, i, rot[0], t->object_id, t->bone_idx);
-								a->try_rotation_track_interpolate(i, end, &rot[1]);
+								a->try_rotation_track_interpolate(i, end, &rot[1], backward, &t->rotation_cursor);
 								rot[1] = post_process_key_value(a, i, rot[1], t->object_id, t->bone_idx);
 								root_motion_cache.rot = (root_motion_cache.rot * Quaternion().slerp(rot[0].inverse() * rot[1], blend)).normalized();
 								prev_time = start;
+								t->rotation_cursor.reset();
 							}
 						} else {
 							if (Animation::is_less_approx(prev_time, time)) {
-								Error err = a->try_rotation_track_interpolate(i, prev_time, &rot[0]);
+								Error err = a->try_rotation_track_interpolate(i, prev_time, &rot[0], backward, &t->rotation_cursor);
 								if (err != OK) {
 									continue;
 								}
 								rot[0] = post_process_key_value(a, i, rot[0], t->object_id, t->bone_idx);
-								a->try_rotation_track_interpolate(i, start, &rot[1]);
+								a->try_rotation_track_interpolate(i, start, &rot[1], backward, &t->rotation_cursor);
 								rot[1] = post_process_key_value(a, i, rot[1], t->object_id, t->bone_idx);
 								root_motion_cache.rot = (root_motion_cache.rot * Quaternion().slerp(rot[0].inverse() * rot[1], blend)).normalized();
 								prev_time = end;
+								t->rotation_cursor.reset();
 							}
 						}
-						Error err = a->try_rotation_track_interpolate(i, prev_time, &rot[0]);
+						Error err = a->try_rotation_track_interpolate(i, prev_time, &rot[0], backward, &t->rotation_cursor);
 						if (err != OK) {
 							continue;
 						}
 						rot[0] = post_process_key_value(a, i, rot[0], t->object_id, t->bone_idx);
-						a->try_rotation_track_interpolate(i, time, &rot[1]);
+						a->try_rotation_track_interpolate(i, time, &rot[1], backward, &t->rotation_cursor);
 						rot[1] = post_process_key_value(a, i, rot[1], t->object_id, t->bone_idx);
 						root_motion_cache.rot = (root_motion_cache.rot * Quaternion().slerp(rot[0].inverse() * rot[1], blend)).normalized();
 						prev_time = !backward ? start : end;
 					}
 					{
 						Quaternion rot;
-						Error err = a->try_rotation_track_interpolate(i, time, &rot);
+						Error err = a->try_rotation_track_interpolate(i, time, &rot, backward, &t->rotation_cursor);
 						if (err != OK) {
 							continue;
 						}
@@ -1506,9 +1511,6 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 				} break;
 				case Animation::TYPE_SCALE_3D: {
 #ifndef _3D_DISABLED
-					if (Math::is_zero_approx(blend)) {
-						continue; // Nothing to blend.
-					}
 					TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
 					if (track->root_motion && calc_root) {
 						double prev_time = time - delta;
@@ -1548,42 +1550,44 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						Vector3 scale[2];
 						if (!backward) {
 							if (Animation::is_greater_approx(prev_time, time)) {
-								Error err = a->try_scale_track_interpolate(i, prev_time, &scale[0]);
+								Error err = a->try_scale_track_interpolate(i, prev_time, &scale[0], backward, &t->scale_cursor);
 								if (err != OK) {
 									continue;
 								}
 								scale[0] = post_process_key_value(a, i, scale[0], t->object_id, t->bone_idx);
-								a->try_scale_track_interpolate(i, end, &scale[1]);
+								a->try_scale_track_interpolate(i, end, &scale[1], backward, &t->scale_cursor);
 								scale[1] = post_process_key_value(a, i, scale[1], t->object_id, t->bone_idx);
 								root_motion_cache.scale += (scale[1] - scale[0]) * blend;
 								prev_time = start;
+								t->scale_cursor.reset();
 							}
 						} else {
 							if (Animation::is_less_approx(prev_time, time)) {
-								Error err = a->try_scale_track_interpolate(i, prev_time, &scale[0]);
+								Error err = a->try_scale_track_interpolate(i, prev_time, &scale[0], backward, &t->scale_cursor);
 								if (err != OK) {
 									continue;
 								}
 								scale[0] = post_process_key_value(a, i, scale[0], t->object_id, t->bone_idx);
-								a->try_scale_track_interpolate(i, start, &scale[1]);
+								a->try_scale_track_interpolate(i, start, &scale[1], backward, &t->scale_cursor);
 								scale[1] = post_process_key_value(a, i, scale[1], t->object_id, t->bone_idx);
 								root_motion_cache.scale += (scale[1] - scale[0]) * blend;
 								prev_time = end;
+								t->scale_cursor.reset();
 							}
 						}
-						Error err = a->try_scale_track_interpolate(i, prev_time, &scale[0]);
+						Error err = a->try_scale_track_interpolate(i, prev_time, &scale[0], backward, &t->scale_cursor);
 						if (err != OK) {
 							continue;
 						}
 						scale[0] = post_process_key_value(a, i, scale[0], t->object_id, t->bone_idx);
-						a->try_scale_track_interpolate(i, time, &scale[1]);
+						a->try_scale_track_interpolate(i, time, &scale[1], backward, &t->scale_cursor);
 						scale[1] = post_process_key_value(a, i, scale[1], t->object_id, t->bone_idx);
 						root_motion_cache.scale += (scale[1] - scale[0]) * blend;
 						prev_time = !backward ? start : end;
 					}
 					{
 						Vector3 scale;
-						Error err = a->try_scale_track_interpolate(i, time, &scale);
+						Error err = a->try_scale_track_interpolate(i, time, &scale, backward, &t->scale_cursor);
 						if (err != OK) {
 							continue;
 						}
@@ -1594,9 +1598,6 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 				} break;
 				case Animation::TYPE_BLEND_SHAPE: {
 #ifndef _3D_DISABLED
-					if (Math::is_zero_approx(blend)) {
-						continue; // Nothing to blend.
-					}
 					TrackCacheBlendShape *t = static_cast<TrackCacheBlendShape *>(track);
 					float value;
 					Error err = a->try_blend_shape_track_interpolate(i, time, &value);
@@ -1610,9 +1611,6 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 				} break;
 				case Animation::TYPE_BEZIER:
 				case Animation::TYPE_VALUE: {
-					if (Math::is_zero_approx(blend)) {
-						continue; // Nothing to blend.
-					}
 					TrackCacheValue *t = static_cast<TrackCacheValue *>(track);
 					bool is_value = ttype == Animation::TYPE_VALUE;
 					bool is_discrete = is_value && a->value_track_get_update_mode(i) == Animation::UPDATE_DISCRETE;
@@ -1706,7 +1704,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						continue;
 					}
 #endif // TOOLS_ENABLED
-					if (p_update_only || Math::is_zero_approx(blend)) {
+					if (p_update_only) {
 						continue;
 					}
 					TrackCacheMethod *t = static_cast<TrackCacheMethod *>(track);
@@ -1829,9 +1827,6 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 					}
 				} break;
 				case Animation::TYPE_ANIMATION: {
-					if (Math::is_zero_approx(blend)) {
-						continue;
-					}
 					TrackCacheAnimation *t = static_cast<TrackCacheAnimation *>(track);
 					Object *t_obj = ObjectDB::get_instance(t->object_id);
 					if (!t_obj) {
@@ -1934,8 +1929,7 @@ void AnimationMixer::_blend_apply() {
 					}
 
 					if (t->loc_used && t->rot_used && t->scale_used) {
-						Transform3D transform = Transform3D(Basis(t->rot).scaled(t->scale), t->loc);
-						t_skeleton->set_bone_pose(t->bone_idx, transform);
+						t_skeleton->set_bone_pose_components(t->bone_idx, t->loc, t->rot, t->scale);
 					} else {
 						if (t->loc_used) {
 							t_skeleton->set_bone_pose_position(t->bone_idx, t->loc);
@@ -2441,9 +2435,7 @@ void AnimationMixer::get_argument_options(const StringName &p_function, int p_id
 	const String pf = p_function;
 	if (p_idx == 0) {
 		if (pf == "get_animation" || pf == "has_animation") {
-			LocalVector<StringName> al;
-			get_animation_list(&al);
-			for (const StringName &name : al) {
+			for (const StringName &name : get_sorted_animation_list()) {
 				r_options->push_back(String(name).quote());
 			}
 		} else if (pf == "get_animation_library" || pf == "has_animation_library" || pf == "remove_animation_library" || pf == "rename_animation_library") {
