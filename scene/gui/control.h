@@ -509,7 +509,7 @@ public:
 	void set_v_grow_direction(GrowDirection p_direction);
 	GrowDirection get_v_grow_direction() const;
 
-	void set_anchors_preset(LayoutPreset p_preset, bool p_keep_offsets = true);
+	virtual void set_anchors_preset(LayoutPreset p_preset, bool p_keep_offsets = true);
 	void set_offsets_preset(LayoutPreset p_preset, LayoutPresetMode p_resize_mode = PRESET_MODE_MINSIZE, int p_margin = 0);
 	void set_anchors_and_offsets_preset(LayoutPreset p_preset, LayoutPresetMode p_resize_mode = PRESET_MODE_MINSIZE, int p_margin = 0);
 	void set_grow_direction_preset(LayoutPreset p_preset);
@@ -520,7 +520,7 @@ public:
 	Point2 get_global_position() const;
 	Point2 get_screen_position() const;
 
-	void set_size(const Size2 &p_size, bool p_keep_offsets = false);
+	virtual void set_size(const Size2 &p_size, bool p_keep_offsets = false);
 	Size2 get_size() const;
 	void reset_size();
 
@@ -549,8 +549,10 @@ public:
 	virtual Size2 get_minimum_size() const;
 	virtual Size2 get_combined_minimum_size() const;
 
-	void set_custom_minimum_size(const Size2 &p_custom);
+	virtual void set_custom_minimum_size(const Size2 &p_custom);
 	Size2 get_custom_minimum_size() const;
+
+	virtual Size2 get_combined_maximum_size() const;
 
 	// Container sizing.
 

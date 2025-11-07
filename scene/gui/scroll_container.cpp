@@ -79,6 +79,44 @@ Size2 ScrollContainer::get_minimum_size() const {
 	return min_size;
 }
 
+Size2 ScrollContainer::get_combined_maximum_size() const {
+	largest_child_min_size = Size2();
+
+	for (int i = 0; i < get_child_count(); i++) {
+		Control *c = as_sortable_control(get_child(i), SortableVisibilityMode::VISIBLE);
+		if (!c) {
+			continue;
+		}
+		if (c == h_scroll || c == v_scroll || c == focus_panel) {
+			continue;
+		}
+
+		Size2 child_min_size = c->get_combined_minimum_size();
+
+		largest_child_min_size = largest_child_min_size.max(child_min_size);
+	}
+
+	Size2 max_size;
+	const Size2 size = get_size();
+
+	max_size.x = largest_child_min_size.x;
+	bool v_scroll_show = vertical_scroll_mode == SCROLL_MODE_SHOW_ALWAYS || vertical_scroll_mode == SCROLL_MODE_RESERVE || (vertical_scroll_mode == SCROLL_MODE_AUTO && largest_child_min_size.y > size.y);
+	if (v_scroll_show && v_scroll->get_parent() == this) {
+		max_size.x += v_scroll->get_minimum_size().x;
+	}
+
+	max_size.y = largest_child_min_size.y;
+	bool h_scroll_show = horizontal_scroll_mode == SCROLL_MODE_SHOW_ALWAYS || horizontal_scroll_mode == SCROLL_MODE_RESERVE || (horizontal_scroll_mode == SCROLL_MODE_AUTO && largest_child_min_size.x > size.x);
+	if (h_scroll_show && h_scroll->get_parent() == this) {
+		max_size.y += h_scroll->get_minimum_size().y;
+	}
+
+	Rect2 margins = _get_margins();
+	max_size += margins.position + margins.size;
+
+	return max_size;
+}
+
 void ScrollContainer::_cancel_drag() {
 	set_process_internal(false);
 	drag_touching_deaccel = false;
