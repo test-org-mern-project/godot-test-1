@@ -52,6 +52,18 @@ class Parallax2D : public Node2D {
 	void _update_process();
 	void _update_repeat();
 	void _update_scroll();
+	void _process_autoscroll();
+#ifdef TOOLS_ENABLED
+	Size2 viewport_size = Size2();
+	int preview_mode;
+	enum {
+		OPTION_DISABLED,
+		OPTION_CENTERED,
+		OPTION_TOPLEFT
+	};
+
+	void _update_preview();
+#endif // TOOLS_ENABLED
 
 protected:
 #ifdef TOOLS_ENABLED
@@ -92,6 +104,9 @@ public:
 
 	void set_ignore_camera_scroll(bool p_ignore);
 	bool is_ignore_camera_scroll();
+#ifdef TOOLS_ENABLED
+	void set_preview_mode(const int &p_mode);
+#endif // TOOLS_ENABLED
 
 	Parallax2D();
 };
