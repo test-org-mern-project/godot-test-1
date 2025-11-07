@@ -69,6 +69,22 @@ Ref<Resource> ResourceLoader::load_threaded_get(const String &p_path) {
 	return res;
 }
 
+PackedStringArray ResourceLoader::get_cached_paths() {
+	return ::ResourceLoader::get_cached_paths();
+}
+
+Dictionary ResourceLoader::get_cached_paths_typed() {
+	return ::ResourceLoader::get_cached_paths_typed();
+}
+
+PackedStringArray ResourceLoader::get_cached_paths_by_filter(const FilterTarget &p_target, const FilterComparator &p_comparator, const String &p_value) {
+	return ::ResourceLoader::get_cached_paths_by_filter(::ResourceLoader::FilterTarget(p_target), ::ResourceLoader::FilterComparator(p_comparator), p_value);
+}
+
+Dictionary ResourceLoader::get_cached_paths_typed_by_filter(const FilterTarget &p_target, const FilterComparator &p_comparator, const String &p_value) {
+	return ::ResourceLoader::get_cached_paths_typed_by_filter(::ResourceLoader::FilterTarget(p_target), ::ResourceLoader::FilterComparator(p_comparator), p_value);
+}
+
 Ref<Resource> ResourceLoader::load(const String &p_path, const String &p_type_hint, CacheMode p_cache_mode) {
 	Error err = OK;
 	Ref<Resource> ret = ::ResourceLoader::load(p_path, p_type_hint, ResourceFormatLoader::CacheMode(p_cache_mode), &err);
@@ -139,6 +155,11 @@ void ResourceLoader::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("load_threaded_get_status", "path", "progress"), &ResourceLoader::load_threaded_get_status, DEFVAL_ARRAY);
 	ClassDB::bind_method(D_METHOD("load_threaded_get", "path"), &ResourceLoader::load_threaded_get);
 
+	ClassDB::bind_method(D_METHOD("get_cached_paths"), &ResourceLoader::get_cached_paths);
+	ClassDB::bind_method(D_METHOD("get_cached_paths_typed"), &ResourceLoader::get_cached_paths_typed);
+	ClassDB::bind_method(D_METHOD("get_cached_paths_by_filter", "target", "comparator", "value"), &ResourceLoader::get_cached_paths_by_filter);
+	ClassDB::bind_method(D_METHOD("get_cached_paths_typed_by_filter", "target", "comparator", "value"), &ResourceLoader::get_cached_paths_typed_by_filter);
+
 	ClassDB::bind_method(D_METHOD("load", "path", "type_hint", "cache_mode"), &ResourceLoader::load, DEFVAL(""), DEFVAL(CACHE_MODE_REUSE));
 	ClassDB::bind_method(D_METHOD("get_recognized_extensions_for_type", "type"), &ResourceLoader::get_recognized_extensions_for_type);
 	ClassDB::bind_method(D_METHOD("add_resource_format_loader", "format_loader", "at_front"), &ResourceLoader::add_resource_format_loader, DEFVAL(false));
@@ -161,6 +182,21 @@ void ResourceLoader::_bind_methods() {
 	BIND_ENUM_CONSTANT(CACHE_MODE_REPLACE);
 	BIND_ENUM_CONSTANT(CACHE_MODE_IGNORE_DEEP);
 	BIND_ENUM_CONSTANT(CACHE_MODE_REPLACE_DEEP);
+
+	BIND_ENUM_CONSTANT(FILTER_TARGET_TYPE_HINT);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_PATH);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_FILE_NAME);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_FILE_EXTENSION);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_BASE_DIR);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_RESOURCE_NAME);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_RESOURCE_PATH);
+	BIND_ENUM_CONSTANT(FILTER_TARGET_RESOURCE_CLASS);
+
+	BIND_ENUM_CONSTANT(FILTER_COMP_EQUALS);
+	BIND_ENUM_CONSTANT(FILTER_COMP_NOT_EQUAL);
+	BIND_ENUM_CONSTANT(FILTER_COMP_BEGINS_WITH);
+	BIND_ENUM_CONSTANT(FILTER_COMP_ENDS_WITH);
+	BIND_ENUM_CONSTANT(FILTER_COMP_CONTAINS);
 }
 
 ////// ResourceSaver //////
