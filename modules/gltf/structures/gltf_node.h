@@ -109,5 +109,6 @@ public:
 	bool has_additional_data(const StringName &p_extension_name);
 	void set_additional_data(const StringName &p_extension_name, Variant p_additional_data);
 
+	Transform3D get_global_transform(Ref<GLTFState> p_state);
 	NodePath get_scene_node_path(Ref<GLTFState> p_state, bool p_handle_skeletons = true);
 };
