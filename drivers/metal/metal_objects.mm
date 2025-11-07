@@ -783,10 +783,12 @@ void MDCommandBuffer::_render_set_dirty_state() {
 
 	if (render.dirty.has_flag(RenderState::DIRTY_VERTEX)) {
 		uint32_t p_binding_count = render.vertex_buffers.size();
-		uint32_t first = device_driver->get_metal_buffer_index_for_vertex_attribute_binding(p_binding_count - 1);
-		[render.encoder setVertexBuffers:render.vertex_buffers.ptr()
-								 offsets:render.vertex_offsets.ptr()
-							   withRange:NSMakeRange(first, p_binding_count)];
+		if (p_binding_count > 0) {
+			uint32_t first = device_driver->get_metal_buffer_index_for_vertex_attribute_binding(p_binding_count - 1);
+			[render.encoder setVertexBuffers:render.vertex_buffers.ptr()
+									 offsets:render.vertex_offsets.ptr()
+								   withRange:NSMakeRange(first, p_binding_count)];
+		}
 	}
 
 	render.resource_tracker.encode(render.encoder);
@@ -1261,8 +1263,14 @@ void MDCommandBuffer::render_bind_vertex_buffers(uint32_t p_binding_count, const
 	// Reverse the buffers, as their bindings are assigned in descending order.
 	for (uint32_t i = 0; i < p_binding_count; i += 1) {
 		const RenderingDeviceDriverMetal::BufferInfo *buf_info = (const RenderingDeviceDriverMetal::BufferInfo *)p_buffers[p_binding_count - i - 1].id;
+
+		NSUInteger dynamic_offset = 0;
+		if (buf_info->is_dynamic()) {
+			const MetalBufferDynamicInfo *bi = (const MetalBufferDynamicInfo *)buf_info;
+			dynamic_offset = bi->frame_index() * bi->size_bytes;
+		}
 		render.vertex_buffers[i] = buf_info->metal_buffer;
-		render.vertex_offsets[i] = p_offsets[p_binding_count - i - 1];
+		render.vertex_offsets[i] = dynamic_offset + p_offsets[p_binding_count - i - 1];
 	}
 
 	if (render.encoder) {

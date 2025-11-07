@@ -186,6 +186,10 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		RID default_version_rd_shader;
 		RID quad_index_buffer;
 		RID quad_index_array;
+#ifdef USE_VAO
+		RD::VertexFormatID quad_vertex_format_id;
+		RD::VertexFormatID primitive_vertex_format_id;
+#endif
 		ShaderCompiler compiler;
 		uint32_t pipeline_compilations[RS::PIPELINE_SOURCE_MAX] = {};
 		Mutex mutex;
@@ -352,8 +356,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 
 	struct InstanceData {
 		float world[6];
-		uint32_t flags;
-		uint32_t instance_uniforms_ofs;
+		float color_texture_pixel_size[2];
 		union {
 			//rect
 			struct {
@@ -373,11 +376,15 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 				uint32_t colors[6]; // colors encoded as half
 			};
 		};
-		float color_texture_pixel_size[2];
+		uint32_t flags;
+		uint32_t instance_uniforms_ofs;
 		uint32_t lights[4];
 	};
 
+	static_assert(sizeof(InstanceData) == 128, "2D instance data struct size must be 128 bytes");
+
 	struct PushConstant {
+		InstanceData instance_data;
 		uint32_t base_instance_index;
 		ShaderSpecialization shader_specialization;
 		uint32_t specular_shininess;
@@ -459,18 +466,16 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 	/// A key used to uniquely identify a distinct BATCH_UNIFORM_SET
 	struct RIDSetKey {
 		TextureState state;
-		RID instance_data;
 
 		RIDSetKey() {
 		}
 
-		RIDSetKey(TextureState p_state, RID p_instance_data) :
-				state(p_state),
-				instance_data(p_instance_data) {
+		RIDSetKey(TextureState p_state) :
+				state(p_state) {
 		}
 
 		_ALWAYS_INLINE_ bool operator==(const RIDSetKey &p_val) const {
-			return state == p_val.state && instance_data == p_val.instance_data;
+			return state == p_val.state;
 		}
 
 		_ALWAYS_INLINE_ bool operator!=(const RIDSetKey &p_val) const {
@@ -478,9 +483,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		}
 
 		_ALWAYS_INLINE_ uint32_t hash() const {
-			uint32_t h = state.hash();
-			h = hash_murmur3_one_64(instance_data.get_id(), h);
-			return hash_fmix32(h);
+			return state.hash();
 		}
 	};
 
@@ -502,6 +505,8 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		uint32_t instance_count = 0;
 		/// Resource ID of the instance buffer for this batch.
 		RID instance_buffer; // UMA
+		/// Push-constant payload for non-VAO draws.
+		InstanceData push_data = {};
 
 		TextureInfo *tex_info;
 
@@ -626,7 +631,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 	void _prepare_batch_texture_info(RID p_texture, TextureState &p_state, TextureInfo *p_info);
 
 	// non-UMA
-	InstanceData *new_instance_data(Batch &p_current_batch, const InstanceData &template_instance);
+	InstanceData *new_instance_data(Batch &p_current_batch, const InstanceData &template_instance, InstanceData *p_fallback = nullptr);
 	[[nodiscard]] Batch *_new_batch(bool &r_batch_broken);
 	void _add_to_batch(bool &r_batch_broken, Batch *&r_current_batch);
 	void _allocate_instance_buffer();
