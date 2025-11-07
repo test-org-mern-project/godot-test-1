@@ -55,12 +55,23 @@ class ProjectListItemControl : public HBoxContainer {
 	Label *last_edited_info = nullptr;
 	Label *project_version = nullptr;
 	TextureRect *project_unsupported_features = nullptr;
+	TextureRect *project_different_version = nullptr;
 	HBoxContainer *tag_container = nullptr;
 
 	bool project_is_missing = false;
 	bool icon_needs_reload = true;
 	bool is_selected = false;
 	bool is_hovering = false;
+
+	enum VersionMatchType {
+		VER_PROJECT_IS_THIS_VER,
+		VER_PROJECT_USES_OLDER_MAJOR,
+		VER_PROJECT_USES_OLDER_MINOR,
+		VER_PROJECT_USES_NEWER_MAJOR,
+		VER_PROJECT_USES_NEWER_MINOR,
+	};
+
+	VersionMatchType version_match_type = VER_PROJECT_IS_THIS_VER;
 
 	void _favorite_button_pressed();
 	void _explore_button_pressed();
